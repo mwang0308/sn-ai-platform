@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>智能聊天室 - 大气横排原型</title>
+    <style>
+        body {
+            font-family: 'Arial', sans-serif;
+            margin: 0;
+            padding: 0;
+            background: #f0f2f5;
+            color: #333;
+            min-height: 100vh;
+        }
+        header {
+            background: #1A478A;
+            padding: 15px;
+            text-align: center;
+            font-size: 24px;
+            color: white;
+            box-shadow: 0 2px 8px rgba(0,0,0,0.15);
+        }
+        .container {
+            display: flex;
+            padding: 20px;
+            min-height: calc(100vh - 60px);
+            gap: 20px;
+        }
+        .left-sidebar {
+            width: 250px;
+            background: #1A478A;
+            border-radius: 8px;
+            box-shadow: 0 4px 20px rgba(0,0,0,0.1);
+            padding: 20px;
+            transition: box-shadow 0.3s;
+            color: #fff;
+        }
+        .left-sidebar:hover {
+            box-shadow: 0 8px 30px rgba(0,0,0,0.2);
+        }
+        .right-content {
+            flex: 1;
+            display: flex;
+            gap: 20px;
+        }
+        .column {
+            flex: 1;
+            padding: 20px;
+            background: #FFFFFF;
+            border: 1px solid #E9ECEF;
+            border-radius: 8px;
+            box-shadow: 0 4px 20px rgba(0,0,0,0.05);
+            transition: box-shadow 0.3s;
+        }
+        .column:hover {
+            box-shadow: 0 8px 30px rgba(0,0,0,0.1);
+        }
+        h2 {
+            color: #1A478A;
+            margin-top: 0;
+        }
+        .left-sidebar h2 {
+            color: #fff;
+        }
+        .message {
+            background: #F8F9FA;
+            padding: 10px;
+            margin: 5px 0;
+            border-radius: 8px;
+            border-left: 4px solid #1A478A;
+        }
+        .input-area {
+            display: flex;
+            margin-top: 20px;
+            gap: 10px;
+        }
+        input {
+            flex: 1;
+            padding: 10px;
+            border: 1px solid #E9ECEF;
+            border-radius: 5px;
+        }
+        button {
+            padding: 10px;
+            background: #1A478A;
+            color: white;
+            border: none;
+            border-radius: 5px;
+            cursor: pointer;
+            transition: background 0.3s;
+        }
+        button:hover {
+            background: #13366b;
+        }
+        @media (max-width: 768px) {
+            .container {
+                flex-direction: column;
+            }
+            .left-sidebar {
+                width: 100%;
+            }
+            .right-content {
+                flex-direction: column;
+            }
+        }
+    </style>
+</head>
+<body>
+    <header>智能聊天室</header>
+    <div class="container">
+        <div class="left-sidebar">
+            <h2>意图识别</h2>
+            <p>当前意图: 普通聊天</p>
+            <p>选项: 转人工 / 创建讨论组 / 智能报账</p>
+        </div>
+        <div class="right-content">
+            <div class="column">
+                <h2>消息区</h2>
+                <div class="message">用户: 报账流程是什么？</div>
+                <div class="message">AI: 根据知识库... 参考文档: 报账流程.pdf 第2段</div>
+                <div class="input-area">
+                    <input type="text" placeholder="输入问题或上传文件">
+                    <button>发送</button>
+                </div>
+            </div>
+            <div class="column">
+                <h2>溯源与热词</h2>
+                <p>参考: 报账流程.pdf</p>
+                <p>热词: 报账, 流程</p>
+            </div>
+        </div>
+    </div>
+</body>
+</html>
