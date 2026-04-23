@@ -41,3 +41,5 @@ build/
 .idea
 .mvn
 .playwright-mcp
+frontend-web/node_modules/
+frontend-web/dist/
