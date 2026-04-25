@@ -24,6 +24,7 @@
         <module>chat-gateway-server</module>
         <module>ai-agent-service</module>
         <module>integration-adapter-service</module>
+        <module>agent-collab-demo</module>
     </modules>
 
     <properties>

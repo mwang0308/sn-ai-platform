@@ -141,6 +141,20 @@ select {
   color: #666;
 }
 
+.create-directory {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.create-directory input {
+  padding: 10px;
+  border: 1px solid #e9ecef;
+  border-radius: 5px;
+  min-width: 180px;
+}
+
 .data-table {
   width: 100%;
   border-collapse: collapse;
@@ -241,6 +255,12 @@ button:disabled {
 .list-card p {
   margin-top: 6px;
   color: #555;
+}
+
+.status-text {
+  margin-top: 12px;
+  color: #1a478a;
+  font-size: 13px;
 }
 
 .message {

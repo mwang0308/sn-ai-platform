@@ -1,6 +1,17 @@
 spring:
   application:
     name: system-server
+  datasource:
+    url: ${SN_SYSTEM_DB_URL:jdbc:h2:mem:sn_system;MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_UPPER=false}
+    username: ${SN_SYSTEM_DB_USER:sa}
+    password: ${SN_SYSTEM_DB_PASSWORD:}
+    driver-class-name: ${SN_SYSTEM_DB_DRIVER:org.h2.Driver}
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    open-in-view: false
+  flyway:
+    enabled: true
 
 server:
   port: 8081

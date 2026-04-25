@@ -1,0 +1,22 @@
+package org.sn.platform.chat.gateway.web.dto;
+
+import java.util.List;
+
+/**
+ * 网关返回给前端的消息响应（REST）。
+ */
+public record ChatSendResponse(
+        /** 会话 ID。 */
+        String sessionId,
+        /** 意图类型（与 Router intent 对齐）。 */
+        String intent,
+        /** 回复消息（AI 或系统提示）。 */
+        String message,
+        /** 溯源列表（RAG 时返回）。 */
+        List<ChatSourceDto> sources,
+        /** 人工工单 ID（转人工时返回）。 */
+        String ticketId,
+        /** 置信度（0~1）。 */
+        double confidence
+) {
+}
