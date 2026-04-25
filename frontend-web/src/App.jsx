@@ -1,10 +1,10 @@
 import { useEffect, useState } from "react";
 import { agentSteps } from "./mockData";
 
-const KB_API = "http://localhost:8081/api/kb";
-const HUMAN_API = "http://localhost:8081/api/human/tickets";
-const CHAT_API = "http://localhost:8082/api/chat";
-const GATEWAY_HUMAN_API = "http://localhost:8082/api/gateway/human/tickets";
+const KB_API = "http://localhost:7771/api/kb";
+const HUMAN_API = "http://localhost:7771/api/human/tickets";
+const CHAT_API = "http://localhost:7772/api/chat";
+const GATEWAY_HUMAN_API = "http://localhost:7772/api/gateway/human/tickets";
 
 const adminSections = [
   { key: "directory", label: "目录管理" },
@@ -357,7 +357,7 @@ function ChatView() {
       userId: "u-001",
       advisorName: wsRole === "ADVISOR" ? advisorName : ""
     });
-    const socket = new WebSocket(`ws://localhost:8082/ws/chat?${qp.toString()}`);
+    const socket = new WebSocket(`ws://localhost:7772/ws/chat?${qp.toString()}`);
     socket.onopen = () => setStatus("WebSocket connected");
     socket.onclose = () => setStatus("WebSocket closed");
     socket.onerror = () => setStatus("WebSocket error");
@@ -441,7 +441,7 @@ function ChatView() {
       }
     } catch (e) {
       setStatus(`发送失败: ${e?.message || "unknown error"}`);
-      setMessages((v) => [...v, { role: "assistant", title: "系统", body: "后端调用失败，请检查 chat-gateway-server 是否启动（8082）。" }]);
+      setMessages((v) => [...v, { role: "assistant", title: "系统", body: "后端调用失败，请检查 chat-gateway-server 是否启动（7772）。" }]);
     }
   };
 

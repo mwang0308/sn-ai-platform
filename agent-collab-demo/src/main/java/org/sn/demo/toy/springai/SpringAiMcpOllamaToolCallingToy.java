@@ -134,7 +134,7 @@ public final class SpringAiMcpOllamaToolCallingToy {
         String baseUrl = normalizeOpenAiBaseUrl(cfg.getProperty("toy.mcp.ollama.baseUrl", DEFAULT_OLLAMA_BASE_URL));
         String model = cfg.getProperty("toy.mcp.ollama.model", DEFAULT_OLLAMA_MODEL).trim();
         String temperature = cfg.getProperty("toy.mcp.ollama.temperature", "0.2").trim();
-        String mcpUrl = cfg.getProperty("toy.mcp.server.url", "http://127.0.0.1:8091").trim();
+        String mcpUrl = cfg.getProperty("toy.mcp.server.url", "http://127.0.0.1:7775").trim();
 
         return Map.ofEntries(
                 Map.entry("spring.main.banner-mode", "off"),

@@ -3,7 +3,7 @@ spring:
     name: integration-adapter-service
 
 server:
-  port: 8084
+  port: 7774
 
 management:
   endpoints:

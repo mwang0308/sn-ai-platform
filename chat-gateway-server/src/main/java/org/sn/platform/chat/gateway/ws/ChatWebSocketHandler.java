@@ -49,8 +49,8 @@ public class ChatWebSocketHandler extends TextWebSocketHandler {
     @Override
     public void afterConnectionEstablished(WebSocketSession session) throws Exception {
         // 允许用 query 参数直接加入会话，方便前端或调试工具不发 REGISTER 就能连：
-        // ws://localhost:8082/ws/chat?sessionId=S-xxx&role=USER&userId=u-001
-        // ws://localhost:8082/ws/chat?sessionId=S-xxx&role=ADVISOR&advisorName=admin
+        // ws://localhost:7772/ws/chat?sessionId=S-xxx&role=USER&userId=u-001
+        // ws://localhost:7772/ws/chat?sessionId=S-xxx&role=ADVISOR&advisorName=admin
         Map<String, String> qp = parseQueryParams(session.getUri());
         String sessionId = qp.getOrDefault("sessionId", "");
         String role = qp.getOrDefault("role", "USER");

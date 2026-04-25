@@ -109,7 +109,7 @@ public final class SpringAiMcpClientToy {
                 "spring.ai.mcp.client.type", "SYNC",
                 "spring.ai.mcp.client.name", "agent-collab-demo-client",
                 "spring.ai.mcp.client.version", "1.0.0",
-                "spring.ai.mcp.client.sse.connections.demo-server.url", "http://127.0.0.1:8091",
+                "spring.ai.mcp.client.sse.connections.demo-server.url", "http://127.0.0.1:7775",
                 "spring.ai.mcp.client.sse.connections.demo-server.sse-endpoint", "/sse",
                 "spring.ai.mcp.client.sse.connections.demo-server.message-endpoint", "/mcp/messages"
         );

@@ -18,11 +18,10 @@ mvn -pl mcp-service -DskipTests spring-boot:run
 
 默认端口：
 
-- `8091`
+- `7775`
 
 ## 当前示例工具
 
 - `echo`
 - `add`
 - `now`
-

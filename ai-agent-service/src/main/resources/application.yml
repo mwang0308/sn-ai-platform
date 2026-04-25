@@ -76,7 +76,7 @@ sn:
         similarity-threshold: 0.72
 
 server:
-  port: 8083
+  port: 7773
 
 management:
   endpoints:

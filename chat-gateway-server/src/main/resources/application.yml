@@ -14,13 +14,13 @@ spring:
     enabled: true
 
 server:
-  port: 8082
+  port: 7772
 
 sn:
   agent:
-    base-url: http://localhost:8083
+    base-url: http://localhost:7773
   system:
-    base-url: http://localhost:8081
+    base-url: http://localhost:7771
 
 management:
   endpoints:
