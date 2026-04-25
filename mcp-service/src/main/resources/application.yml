@@ -1,0 +1,16 @@
+server:
+  port: 8091
+
+spring:
+  ai:
+    mcp:
+      server:
+        name: shared-mcp-service
+        version: 1.0.0
+        type: SYNC
+        instructions: 这是一个项目内共用的 Spring AI MCP Server 示例。
+        sse-message-endpoint: /mcp/messages
+
+logging:
+  level:
+    root: INFO

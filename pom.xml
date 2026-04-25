@@ -25,6 +25,7 @@
         <module>ai-agent-service</module>
         <module>integration-adapter-service</module>
         <module>agent-collab-demo</module>
+        <module>mcp-service</module>
     </modules>
 
     <properties>

@@ -14,6 +14,10 @@
     <name>agent-collab-demo</name>
     <description>Minimal main-based demo for learning agent collaboration (router -> branch agents) with rule + LLM intent classification.</description>
 
+    <properties>
+        <spring-ai.version>1.1.4</spring-ai.version>
+    </properties>
+
     <dependencies>
         <dependency>
             <groupId>org.springframework.boot</groupId>
@@ -24,7 +28,14 @@
         <dependency>
             <groupId>org.springframework.ai</groupId>
             <artifactId>spring-ai-starter-model-openai</artifactId>
-            <version>1.1.2</version>
+            <version>${spring-ai.version}</version>
+        </dependency>
+
+        <!-- Spring AI MCP Client: used to connect to the standalone mcp-service module. -->
+        <dependency>
+            <groupId>org.springframework.ai</groupId>
+            <artifactId>spring-ai-starter-mcp-client</artifactId>
+            <version>${spring-ai.version}</version>
         </dependency>
 
         <!-- LangGraph for Java (stateful agent/workflow graphs) -->
