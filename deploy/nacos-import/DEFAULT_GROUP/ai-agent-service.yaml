@@ -1,0 +1,120 @@
+spring:
+  application:
+    name: ai-agent-service
+  autoconfigure:
+    exclude:
+      - org.springframework.ai.model.openai.autoconfigure.OpenAiAudioSpeechAutoConfiguration
+      - org.springframework.ai.model.openai.autoconfigure.OpenAiAudioTranscriptionAutoConfiguration
+      - org.springframework.ai.model.openai.autoconfigure.OpenAiImageAutoConfiguration
+      - org.springframework.ai.model.openai.autoconfigure.OpenAiModerationAutoConfiguration
+  datasource:
+    url: ${SN_AGENT_DB_URL:jdbc:mysql://127.0.0.1:3306/sn_platform_agent?createDatabaseIfNotExist=true&useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true&useSSL=false}
+    username: ${SN_AGENT_DB_USER:root}
+    password: ${SN_AGENT_DB_PASSWORD:mwang1234}
+    driver-class-name: ${SN_AGENT_DB_DRIVER:com.mysql.cj.jdbc.Driver}
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    properties:
+      hibernate:
+        globally_quoted_identifiers: true
+    open-in-view: false
+  flyway:
+    enabled: false
+  sql:
+    init:
+      mode: always
+      schema-locations: classpath:db/migration/V1__init.sql,classpath:db/migration/V2__audit_columns.sql
+  ai:
+    retry:
+      max-attempts: 1
+
+  # Spring AI 统一开关：同时引入了 Ollama 与 OpenAI（用于百炼兼容模式），
+  # 通过 spring.ai.model.* 选择“当前实际使用的模型提供方”，避免出现多个模型 Bean 冲突。
+    model:
+      # 语义意图识别使用 embedding；MVP 默认走本地 Ollama。
+      embedding: ollama
+      # ReAct Agent 已接入 Ollama ChatModel，因此 chat 也启用 ollama。
+      chat: ollama
+
+    # 本地 Ollama（默认启用）：用于嵌入/语义分类 + ReAct Agent 对话
+    ollama:
+      base-url: ${OLLAMA_BASE_URL:http://192.168.0.104:11434}
+      chat:
+        options:
+          model: ${OLLAMA_CHAT_MODEL:gpt-oss:20b-32k}
+          temperature: ${OLLAMA_CHAT_TEMPERATURE:0.2}
+      embedding:
+        options:
+          # 推荐：bge-m3（中英多语效果好）；你需要先执行 `ollama pull bge-m3`
+          model: ${OLLAMA_EMBED_MODEL:bge-m3}
+    mcp:
+      client:
+        enabled: true
+        type: SYNC
+        name: ai-agent-service-mcp-client
+        version: 1.0.0
+        sse:
+          connections:
+            shared-server:
+              url: ${SN_MCP_SERVER_URL:http://127.0.0.1:7775}
+              sse-endpoint: /sse
+              message-endpoint: /mcp/messages
+
+    # 阿里云百炼（OpenAI 兼容模式）预留：当你把 spring.ai.model.embedding 切到 openai 时生效
+    # 说明：百炼兼容 OpenAI v1 接口，通常 base-url 类似：
+    # https://dashscope.aliyuncs.com/compatible-mode/v1
+    openai:
+      base-url: ${BAILIAN_BASE_URL:https://dashscope.aliyuncs.com/compatible-mode/v1}
+      api-key: ${BAILIAN_API_KEY:}
+      embedding:
+        options:
+          # 百炼兼容模式下的 embedding 模型名按你开通的模型填写
+          model: ${BAILIAN_EMBED_MODEL:text-embedding-3-small}
+      chat:
+        options:
+          model: ${BAILIAN_CHAT_MODEL:gpt-4o-mini}
+
+    # 向量库：Milvus（暂未接入到 RAG 检索链路；先把类型设为 none，避免本地没起 Milvus 时启动失败）
+    vectorstore:
+      # 设置为 milvus 即可启用（本地 docker 跑起来后可直接用）
+      type: ${SN_VECTORSTORE_TYPE:none}
+      milvus:
+        # 说明：如果使用 bge-m3 embedding，一般向量维度是 1024；如你换了 embedding 模型请同步修改
+        embedding-dimension: ${MILVUS_EMBEDDING_DIM:1024}
+        collection-name: ${MILVUS_COLLECTION:sn_ai_kb_chunks}
+        initialize-schema: ${MILVUS_INIT_SCHEMA:true}
+        client:
+          host: ${MILVUS_HOST:localhost}
+          port: ${MILVUS_PORT:19530}
+          username: ${MILVUS_USER:root}
+          password: ${MILVUS_PASSWORD:milvus}
+
+sn:
+  agent:
+    loop:
+      max-steps: ${SN_AGENT_LOOP_MAX_STEPS:8}
+    react:
+      max-steps: ${SN_REACT_AGENT_MAX_STEPS:6}
+      llm-timeout-seconds: ${SN_REACT_AGENT_LLM_TIMEOUT_SECONDS:20}
+    router:
+      llm:
+        # LLM 意图分类默认关闭；需要时打开并提供 base-url/api-key/model
+        enabled: ${SN_ROUTER_LLM_ENABLED:false}
+        base-url: ${SN_ROUTER_LLM_BASE_URL:${BAILIAN_BASE_URL:https://dashscope.aliyuncs.com/compatible-mode/v1}}
+        api-key: ${SN_ROUTER_LLM_API_KEY:${BAILIAN_API_KEY:}}
+        model: ${SN_ROUTER_LLM_MODEL:${BAILIAN_CHAT_MODEL:gpt-4o-mini}}
+        min-confidence: ${SN_ROUTER_LLM_MIN_CONFIDENCE:0.55}
+      semantic:
+        # 嵌入语义分类阈值：越高越保守；不够就回退到 GENERAL_QA
+        similarity-threshold: 0.72
+
+server:
+  port: 7773
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+

@@ -1,0 +1,23 @@
+version: "3.8"
+
+services:
+  nacos:
+    image: nacos/nacos-server:v2.5.0
+    container_name: nacos-standalone
+    environment:
+      - MODE=standalone
+      # 你说登录时没有账号密码，这里直接关闭鉴权（生产环境不要这么配）
+      - NACOS_AUTH_ENABLE=false
+      - JVM_XMS=256m
+      - JVM_XMX=256m
+      - JVM_XMN=128m
+    ports:
+      - "8848:8848"
+      # Nacos 2.x gRPC ports
+      - "9848:9848"
+      - "9849:9849"
+    volumes:
+      - ./nacos/logs:/home/nacos/logs
+      - ./nacos/data:/home/nacos/data
+    restart: unless-stopped
+

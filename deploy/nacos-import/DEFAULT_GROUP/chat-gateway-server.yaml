@@ -1,0 +1,34 @@
+spring:
+  application:
+    name: chat-gateway-server
+  datasource:
+    url: ${SN_CHAT_DB_URL:jdbc:mysql://127.0.0.1:3306/sn_platform_chat?createDatabaseIfNotExist=true&useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true&useSSL=false}
+    username: ${SN_CHAT_DB_USER:root}
+    password: ${SN_CHAT_DB_PASSWORD:mwang1234}
+    driver-class-name: ${SN_CHAT_DB_DRIVER:com.mysql.cj.jdbc.Driver}
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    open-in-view: false
+  flyway:
+    enabled: false
+  sql:
+    init:
+      mode: always
+      schema-locations: classpath:db/migration/V1__init.sql,classpath:db/migration/V2__audit_columns.sql
+
+server:
+  port: 7772
+
+sn:
+  agent:
+    base-url: http://localhost:7773
+  system:
+    base-url: http://localhost:7771
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+

@@ -1,0 +1,13 @@
+spring:
+  application:
+    name: integration-adapter-service
+
+server:
+  port: 7774
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+

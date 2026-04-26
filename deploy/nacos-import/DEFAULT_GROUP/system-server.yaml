@@ -1,0 +1,28 @@
+spring:
+  application:
+    name: system-server
+  datasource:
+    url: ${SN_SYSTEM_DB_URL:jdbc:mysql://127.0.0.1:3306/sn_platform_system?createDatabaseIfNotExist=true&useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true&useSSL=false}
+    username: ${SN_SYSTEM_DB_USER:root}
+    password: ${SN_SYSTEM_DB_PASSWORD:mwang1234}
+    driver-class-name: ${SN_SYSTEM_DB_DRIVER:com.mysql.cj.jdbc.Driver}
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    open-in-view: false
+  flyway:
+    enabled: false
+  sql:
+    init:
+      mode: always
+      schema-locations: classpath:db/migration/V1__init.sql,classpath:db/migration/V2__audit_columns.sql
+
+server:
+  port: 7771
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+
