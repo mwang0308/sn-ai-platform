@@ -1,6 +1,16 @@
 spring:
   application:
     name: ai-agent-service
+  config:
+    import: "optional:nacos:${spring.application.name}.${spring.cloud.nacos.config.file-extension}"
+  cloud:
+    nacos:
+      discovery:
+        server-addr: ${NACOS_SERVER_ADDR:127.0.0.1:8848}
+      config:
+        server-addr: ${NACOS_SERVER_ADDR:127.0.0.1:8848}
+        file-extension: yaml
+        refresh-enabled: true
   autoconfigure:
     exclude:
       - org.springframework.ai.model.openai.autoconfigure.OpenAiAudioSpeechAutoConfiguration
@@ -8,10 +18,10 @@ spring:
       - org.springframework.ai.model.openai.autoconfigure.OpenAiImageAutoConfiguration
       - org.springframework.ai.model.openai.autoconfigure.OpenAiModerationAutoConfiguration
   datasource:
-    url: ${SN_AGENT_DB_URL:jdbc:h2:mem:sn_agent;MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_UPPER=false}
-    username: ${SN_AGENT_DB_USER:sa}
-    password: ${SN_AGENT_DB_PASSWORD:}
-    driver-class-name: ${SN_AGENT_DB_DRIVER:org.h2.Driver}
+    url: ${SN_AGENT_DB_URL:jdbc:mysql://127.0.0.1:3306/sn_platform_agent?createDatabaseIfNotExist=true&useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true&useSSL=false}
+    username: ${SN_AGENT_DB_USER:root}
+    password: ${SN_AGENT_DB_PASSWORD:mwang1234}
+    driver-class-name: ${SN_AGENT_DB_DRIVER:com.mysql.cj.jdbc.Driver}
   jpa:
     hibernate:
       ddl-auto: validate
@@ -20,7 +30,11 @@ spring:
         globally_quoted_identifiers: true
     open-in-view: false
   flyway:
-    enabled: true
+    enabled: false
+  sql:
+    init:
+      mode: always
+      schema-locations: classpath:db/migration/V1__init.sql,classpath:db/migration/V2__audit_columns.sql
   ai:
     retry:
       max-attempts: 1

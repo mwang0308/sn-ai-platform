@@ -20,8 +20,10 @@ mvn -pl mcp-service -DskipTests spring-boot:run
 
 - `7775`
 
-## 当前示例工具
+## 当前工具
 
 - `echo`
 - `add`
 - `now`
+- `expense_invoice_parse`
+- `expense_create`

@@ -75,7 +75,6 @@ public class SpringAiReactMcpAgentService {
                 "toolsCount", tools.size(),
                 "maxSteps", maxSteps
         )));
-
         for (int iteration = 1; iteration <= maxSteps; iteration++) {
             steps.add(ReAct.thought("REACT", "开始第 " + iteration + " 轮 ReAct 推理", ReAct.loop(iteration, maxSteps, true, null)));
             log.info("[ReAct智能体] 轮次开始 runId={} iteration={} maxSteps={} traceSize={} toolCallsSoFar={}",

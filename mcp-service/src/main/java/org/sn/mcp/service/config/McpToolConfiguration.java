@@ -1,6 +1,7 @@
 package org.sn.mcp.service.config;
 
 import org.sn.mcp.service.tool.DemoMcpTools;
+import org.sn.mcp.service.tool.ExpenseMcpTools;
 import org.springframework.ai.tool.ToolCallbackProvider;
 import org.springframework.ai.tool.method.MethodToolCallbackProvider;
 import org.springframework.context.annotation.Bean;
@@ -17,9 +18,12 @@ import org.springframework.context.annotation.Configuration;
 public class McpToolConfiguration {
 
     @Bean
-    public ToolCallbackProvider demoToolCallbackProvider(DemoMcpTools demoMcpTools) {
+    public ToolCallbackProvider demoToolCallbackProvider(
+            DemoMcpTools demoMcpTools,
+            ExpenseMcpTools expenseMcpTools
+    ) {
         return MethodToolCallbackProvider.builder()
-                .toolObjects(demoMcpTools)
+                .toolObjects(demoMcpTools, expenseMcpTools)
                 .build();
     }
 }

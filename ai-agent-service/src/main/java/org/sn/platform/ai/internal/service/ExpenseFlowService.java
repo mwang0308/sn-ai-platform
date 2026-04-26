@@ -28,9 +28,9 @@ import org.springframework.transaction.annotation.Transactional;
  * 报账流程（MVP 可跑通版，支持多轮）：
  * <p>
  * - 如果缺少必填槽位：返回 requiredSlots，并 stop（等待用户下一条消息）
- * - 如果槽位齐全：执行 2 个“工具步骤”（模拟）并可在同一次调用内多轮推进
+ * - 如果槽位齐全：通过 MCP 依次执行发票解析、创建报销单两个工具步骤
  * <p>
- * 目的：展示 ReAct 的循环 + 跳出标识，而不是一次性直出结果。
+ * 目的：展示 ReAct 的循环 + 跳出标识，以及业务流程通过独立 MCP 服务调用工具。
  */
 @Service
 public class ExpenseFlowService {
@@ -41,17 +41,20 @@ public class ExpenseFlowService {
     private final ExpenseCaseStepRepository stepRepo;
     private final AgentToolCallLogRepository toolCallLogRepo;
     private final ObjectMapper objectMapper;
+    private final McpToolExecutorService mcpToolExecutorService;
 
     public ExpenseFlowService(
             ExpenseCaseRepository caseRepo,
             ExpenseCaseStepRepository stepRepo,
             AgentToolCallLogRepository toolCallLogRepo,
-            ObjectMapper objectMapper
+            ObjectMapper objectMapper,
+            McpToolExecutorService mcpToolExecutorService
     ) {
         this.caseRepo = caseRepo;
         this.stepRepo = stepRepo;
         this.toolCallLogRepo = toolCallLogRepo;
         this.objectMapper = objectMapper;
+        this.mcpToolExecutorService = mcpToolExecutorService;
     }
 
     public Optional<ExpenseCaseEntity> findActiveCase(String sessionId) {
@@ -111,48 +114,92 @@ public class ExpenseFlowService {
             steps.add(ReAct.thought("EXPENSE", "第 " + iteration + " 轮：选择下一步工具调用以推进状态机", ReAct.loop(iteration, maxSteps, true, null)));
 
             if (!alreadyParsed) {
-                // Tool 1: parse invoice (mock)
-                steps.add(ReAct.action("EXPENSE", "工具调用：mock_invoice_parse", Map.of(
+                steps.add(ReAct.action("EXPENSE", "通过 MCP 调用工具：expense_invoice_parse", Map.of(
                         "caseId", caze.getCaseId()
                 )));
-                Map<String, Object> toolReq = Map.of("caseId", caze.getCaseId(), "file", "N/A", "hint", "invoice");
-                Map<String, Object> toolResp = Map.of("invoiceNo", "INV-" + UUID.randomUUID().toString().substring(0, 6), "amountGuess", amount.toPlainString());
-                saveToolCall(runId, "mock_invoice_parse", toolReq, toolResp, true);
+                Map<String, Object> toolReq = Map.of(
+                        "caseId", caze.getCaseId(),
+                        "sessionId", caze.getSessionId(),
+                        "userId", caze.getUserId(),
+                        "hint", "invoice",
+                        "content", content,
+                        "amountHint", amount.toPlainString()
+                );
+                McpToolExecutorService.ToolExecutionResult toolResult;
+                try {
+                    toolResult = mcpToolExecutorService.execute("expense_invoice_parse", toolReq);
+                } catch (Exception ex) {
+                    saveToolCall(runId, "expense_invoice_parse", toolReq, Map.of("error", ex.getMessage()), false);
+                    steps.add(ReAct.observation("EXPENSE", "通过 MCP 调用发票解析工具失败", Map.of(
+                            "tool", "expense_invoice_parse",
+                            "error", ex.getMessage()
+                    )));
+                    return new ExpenseResult(
+                            "调用 MCP 发票解析工具失败，请稍后重试。",
+                            List.of(),
+                            List.of(),
+                            true,
+                            "请检查 mcp-service 是否正常运行。"
+                    );
+                }
+                saveToolCall(runId, toolResult.displayToolName(), toolReq, toolResult.responseText(), true);
 
                 ExpenseCaseStepEntity step = new ExpenseCaseStepEntity();
                 step.setCaseId(caze.getCaseId());
                 step.setStepNo((int) existingSteps + 1);
                 step.setStepName("PARSE_INVOICE");
                 step.setStatus("DONE");
-                step.setPayloadJson(writeJson(Map.of("amount", amount.toPlainString(), "invoiceHint", true)));
+                step.setPayloadJson(toolResult.responseText());
                 step.setCreatedAt(Instant.now());
                 stepRepo.save(step);
 
                 existingSteps++;
                 alreadyParsed = true;
-                steps.add(ReAct.observation("EXPENSE", "观察：发票解析完成（mock）", Map.of(
-                        "invoiceNo", toolResp.get("invoiceNo")
+                steps.add(ReAct.observation("EXPENSE", "观察：发票解析完成（通过 MCP）", Map.of(
+                        "tool", toolResult.displayToolName(),
+                        "toolResult", trim(toolResult.responseText(), 400)
                 )));
                 // 继续下一轮做 create
                 continue;
             }
 
             if (!alreadyCreated) {
-                // Tool 2: create expense (mock)
-                steps.add(ReAct.action("EXPENSE", "工具调用：mock_expense_create", Map.of(
+                steps.add(ReAct.action("EXPENSE", "通过 MCP 调用工具：expense_create", Map.of(
                         "caseId", caze.getCaseId(),
                         "amount", amount.toPlainString()
                 )));
-                Map<String, Object> toolReq = Map.of("caseId", caze.getCaseId(), "amount", amount.toPlainString(), "userId", userId);
-                Map<String, Object> toolResp = Map.of("expenseId", "EXP-" + UUID.randomUUID().toString().substring(0, 8), "status", "SUBMITTED");
-                saveToolCall(runId, "mock_expense_create", toolReq, toolResp, true);
+                Map<String, Object> toolReq = Map.of(
+                        "caseId", caze.getCaseId(),
+                        "sessionId", caze.getSessionId(),
+                        "userId", userId,
+                        "amount", amount.toPlainString(),
+                        "content", content
+                );
+                McpToolExecutorService.ToolExecutionResult toolResult;
+                try {
+                    toolResult = mcpToolExecutorService.execute("expense_create", toolReq);
+                } catch (Exception ex) {
+                    saveToolCall(runId, "expense_create", toolReq, Map.of("error", ex.getMessage()), false);
+                    steps.add(ReAct.observation("EXPENSE", "通过 MCP 调用报销单创建工具失败", Map.of(
+                            "tool", "expense_create",
+                            "error", ex.getMessage()
+                    )));
+                    return new ExpenseResult(
+                            "调用 MCP 报销单创建工具失败，请稍后重试。",
+                            List.of(),
+                            List.of(),
+                            true,
+                            "请检查 mcp-service 是否正常运行。"
+                    );
+                }
+                saveToolCall(runId, toolResult.displayToolName(), toolReq, toolResult.responseText(), true);
 
                 ExpenseCaseStepEntity step = new ExpenseCaseStepEntity();
                 step.setCaseId(caze.getCaseId());
                 step.setStepNo((int) existingSteps + 1);
                 step.setStepName("CREATE_EXPENSE");
                 step.setStatus("DONE");
-                step.setPayloadJson(writeJson(toolResp));
+                step.setPayloadJson(toolResult.responseText());
                 step.setCreatedAt(Instant.now());
                 stepRepo.save(step);
 
@@ -162,9 +209,9 @@ public class ExpenseFlowService {
                 caze.setUpdatedAt(Instant.now());
                 caseRepo.save(caze);
 
-                steps.add(ReAct.observation("EXPENSE", "观察：报销单已创建（mock）", Map.of(
-                        "expenseId", toolResp.get("expenseId"),
-                        "status", toolResp.get("status")
+                steps.add(ReAct.observation("EXPENSE", "观察：报销单已通过 MCP 工具创建", Map.of(
+                        "tool", toolResult.displayToolName(),
+                        "toolResult", trim(toolResult.responseText(), 400)
                 )));
                 shouldContinue = false;
                 stopReason = "expense_done";
@@ -186,7 +233,7 @@ public class ExpenseFlowService {
 
         List<AgentAction> actions = List.of(new AgentAction(AgentActionType.START_EXPENSE_FLOW, Map.of("status", "DONE")));
         return new ExpenseResult(
-                "报销流程已完成（MVP mock）：已提交报销单。",
+                "报销流程已完成：已通过 MCP 工具提交报销单。",
                 actions,
                 List.of(),
                 false,
@@ -218,6 +265,17 @@ public class ExpenseFlowService {
         return null;
     }
 
+    private static String trim(String text, int maxLen) {
+        if (text == null) {
+            return null;
+        }
+        String value = text.trim();
+        if (value.length() <= maxLen) {
+            return value;
+        }
+        return value.substring(0, maxLen) + "...";
+    }
+
     private void saveToolCall(String runId, String toolName, Object req, Object resp, boolean success) {
         if (runId == null || runId.isBlank()) {
             return;
@@ -235,6 +293,12 @@ public class ExpenseFlowService {
 
     private String writeJson(Object o) {
         try {
+            if (o instanceof String text) {
+                String trimmed = text.trim();
+                if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+                    return trimmed;
+                }
+            }
             return objectMapper.writeValueAsString(o);
         } catch (Exception ignored) {
             return null;
@@ -259,4 +323,3 @@ public class ExpenseFlowService {
         }
     }
 }
-

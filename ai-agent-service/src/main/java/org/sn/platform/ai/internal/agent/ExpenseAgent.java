@@ -29,7 +29,7 @@ public class ExpenseAgent {
         steps.add(ReAct.thought("EXPENSE", "识别为流程型任务：需要按状态机推进并允许补材料/中断恢复", Map.of(
                 "confidence", confidence
         )));
-        steps.add(ReAct.action("EXPENSE", "进入 ExpenseFlowService.continueFlow()（支持多轮工具推进 + 明确跳出标识）", Map.of(
+        steps.add(ReAct.action("EXPENSE", "进入 ExpenseFlowService.continueFlow()（通过 MCP 工具推进流程状态机）", Map.of(
                 "maxSteps", maxSteps
         )));
 

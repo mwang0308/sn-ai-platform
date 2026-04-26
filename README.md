@@ -17,6 +17,7 @@ mvn clean verify
 ## Run
 
 ```bash
+mvn -pl mcp-service spring-boot:run
 mvn -pl system-server spring-boot:run
 mvn -pl chat-gateway-server spring-boot:run
 mvn -pl ai-agent-service spring-boot:run
