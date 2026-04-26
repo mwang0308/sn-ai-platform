@@ -16,6 +16,11 @@ spring:
     username: ${SN_SYSTEM_DB_USER:root}
     password: ${SN_SYSTEM_DB_PASSWORD:mwang1234}
     driver-class-name: ${SN_SYSTEM_DB_DRIVER:com.mysql.cj.jdbc.Driver}
+  rabbitmq:
+    host: ${SN_RABBITMQ_HOST:127.0.0.1}
+    port: ${SN_RABBITMQ_PORT:5672}
+    username: ${SN_RABBITMQ_USER:admin}
+    password: ${SN_RABBITMQ_PASSWORD:admin}
   jpa:
     hibernate:
       ddl-auto: validate

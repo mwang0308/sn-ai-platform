@@ -7,6 +7,7 @@ public record ChunkPreviewResponse(
         String documentId,
         ChunkRuleType ruleType,
         Map<String, Integer> config,
-        List<PreviewBlockDto> previews
+        List<PreviewBlockDto> previews,
+        int totalChunks
 ) {
 }

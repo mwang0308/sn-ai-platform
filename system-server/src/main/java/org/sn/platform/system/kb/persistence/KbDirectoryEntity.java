@@ -29,6 +29,9 @@ public class KbDirectoryEntity {
     @Column(name = "updated_at", nullable = false)
     private Instant updatedAt;
 
+    @Column(name = "is_deleted", nullable = false)
+    private boolean deleted;
+
     public String getId() {
         return id;
     }
@@ -76,5 +79,12 @@ public class KbDirectoryEntity {
     public void setUpdatedAt(Instant updatedAt) {
         this.updatedAt = updatedAt;
     }
-}
 
+    public boolean isDeleted() {
+        return deleted;
+    }
+
+    public void setDeleted(boolean deleted) {
+        this.deleted = deleted;
+    }
+}

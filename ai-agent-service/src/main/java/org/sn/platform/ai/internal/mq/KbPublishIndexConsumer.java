@@ -1,0 +1,49 @@
+package org.sn.platform.ai.internal.mq;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.sn.platform.ai.internal.dto.index.IndexChunkDto;
+import org.sn.platform.ai.internal.dto.index.PublishTaskIndexRequest;
+import org.sn.platform.ai.internal.dto.index.PublishTaskIndexResponse;
+import org.sn.platform.ai.internal.service.VectorIndexService;
+import org.sn.platform.common.mq.KbPublishIndexMessage;
+import org.sn.platform.common.mq.KbPublishMqConstants;
+import org.springframework.amqp.rabbit.annotation.RabbitListener;
+import org.springframework.stereotype.Component;
+
+@Component
+public class KbPublishIndexConsumer {
+
+    private static final Logger log = LoggerFactory.getLogger(KbPublishIndexConsumer.class);
+
+    private final VectorIndexService vectorIndexService;
+
+    public KbPublishIndexConsumer(VectorIndexService vectorIndexService) {
+        this.vectorIndexService = vectorIndexService;
+    }
+
+    @RabbitListener(queues = KbPublishMqConstants.QUEUE)
+    public void consume(KbPublishIndexMessage message) {
+        PublishTaskIndexResponse response = vectorIndexService.indexPublishTask(
+                new PublishTaskIndexRequest(
+                        message.knowledgeBaseId(),
+                        message.directoryId(),
+                        message.documentId(),
+                        message.documentName(),
+                        message.publishVersion(),
+                        message.chunks().stream()
+                                .map(chunk -> new IndexChunkDto(chunk.chunkId(), chunk.chunkText(), chunk.pageNo()))
+                                .toList()
+                )
+        );
+
+        log.info(
+                "Indexed publish message. kbId={}, documentId={}, publishVersion={}, indexedCount={}, status={}",
+                message.knowledgeBaseId(),
+                message.documentId(),
+                message.publishVersion(),
+                response.indexedCount(),
+                response.status()
+        );
+    }
+}

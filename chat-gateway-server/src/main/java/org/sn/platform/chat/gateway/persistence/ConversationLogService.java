@@ -1,6 +1,7 @@
 package org.sn.platform.chat.gateway.persistence;
 
 import java.time.Instant;
+import java.util.Optional;
 import org.sn.platform.chat.gateway.core.ChatSessionStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -44,6 +45,22 @@ public class ConversationLogService {
         });
     }
 
+    @Transactional(readOnly = true)
+    public ChatSessionStatus getStatus(String sessionId) {
+        if (sessionId == null || sessionId.isBlank()) {
+            return ChatSessionStatus.ACTIVE;
+        }
+        Optional<ConversationSessionEntity> s = sessionRepo.findById(sessionId.trim());
+        if (s.isEmpty() || s.get().getStatus() == null || s.get().getStatus().isBlank()) {
+            return ChatSessionStatus.ACTIVE;
+        }
+        try {
+            return ChatSessionStatus.valueOf(s.get().getStatus());
+        } catch (Exception ignored) {
+            return ChatSessionStatus.ACTIVE;
+        }
+    }
+
     @Transactional
     public void appendMessage(
             String sessionId,
@@ -69,4 +86,3 @@ public class ConversationLogService {
         messageRepo.save(m);
     }
 }
-

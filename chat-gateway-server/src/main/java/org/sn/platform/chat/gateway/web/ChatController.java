@@ -1,8 +1,6 @@
 package org.sn.platform.chat.gateway.web;
 
 import jakarta.validation.Valid;
-import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
 import org.sn.platform.chat.gateway.core.ChatOrchestrator;
 import org.sn.platform.chat.gateway.push.SseEmitterRegistry;
 import org.sn.platform.chat.gateway.web.dto.ChatSendRequest;

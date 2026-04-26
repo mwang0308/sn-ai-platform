@@ -77,4 +77,3 @@ public class KbDocumentEntity {
         this.updatedAt = updatedAt;
     }
 }
-

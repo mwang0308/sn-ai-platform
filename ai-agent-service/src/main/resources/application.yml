@@ -22,6 +22,11 @@ spring:
     username: ${SN_AGENT_DB_USER:root}
     password: ${SN_AGENT_DB_PASSWORD:mwang1234}
     driver-class-name: ${SN_AGENT_DB_DRIVER:com.mysql.cj.jdbc.Driver}
+  rabbitmq:
+    host: ${SN_RABBITMQ_HOST:127.0.0.1}
+    port: ${SN_RABBITMQ_PORT:5672}
+    username: ${SN_RABBITMQ_USER:admin}
+    password: ${SN_RABBITMQ_PASSWORD:admin}
   jpa:
     hibernate:
       ddl-auto: validate
@@ -87,15 +92,15 @@ spring:
 
     # 向量库：Milvus（暂未接入到 RAG 检索链路；先把类型设为 none，避免本地没起 Milvus 时启动失败）
     vectorstore:
-      # 设置为 milvus 即可启用（本地 docker 跑起来后可直接用）
-      type: ${SN_VECTORSTORE_TYPE:none}
+      # 默认直接启用 milvus，发布消息消费后即可写入本地 docker Milvus。
+      type: ${SN_VECTORSTORE_TYPE:milvus}
       milvus:
         # 说明：如果使用 bge-m3 embedding，一般向量维度是 1024；如你换了 embedding 模型请同步修改
         embedding-dimension: ${MILVUS_EMBEDDING_DIM:1024}
         collection-name: ${MILVUS_COLLECTION:sn_ai_kb_chunks}
         initialize-schema: ${MILVUS_INIT_SCHEMA:true}
         client:
-          host: ${MILVUS_HOST:localhost}
+          host: ${MILVUS_HOST:127.0.0.1}
           port: ${MILVUS_PORT:19530}
           username: ${MILVUS_USER:root}
           password: ${MILVUS_PASSWORD:milvus}

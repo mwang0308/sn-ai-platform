@@ -59,115 +59,651 @@ function App() {
 }
 
 function AdminView() {
-  const [section, setSection] = useState("directory");
+  const [sysSection, setSysSection] = useState("home"); // home/directories/hotwords/config/advisor/publish/knowledge
   const [directories, setDirectories] = useState([]);
   const [hotwords, setHotwords] = useState([]);
   const [strategies, setStrategies] = useState([]);
   const [tickets, setTickets] = useState([]);
   const [publishTasks, setPublishTasks] = useState([]);
-  const [previewInfo, setPreviewInfo] = useState(null);
-  const [docDrafts, setDocDrafts] = useState({});
   const [newDirectoryName, setNewDirectoryName] = useState("");
+  const [newDirectoryError, setNewDirectoryError] = useState("");
+  const [creatingDirectory, setCreatingDirectory] = useState(null); // { name, description }
+  const [creatingDirectoryError, setCreatingDirectoryError] = useState("");
+  const [editingDirectory, setEditingDirectory] = useState(null); // { id, name, description }
+  const [selectedDirectory, setSelectedDirectory] = useState(null);
+  const [activeDirectoryId, setActiveDirectoryId] = useState("");
+  const [activeDirectoryDocs, setActiveDirectoryDocs] = useState([]);
+  const [docsBusy, setDocsBusy] = useState(false);
+  const [docsTip, setDocsTip] = useState(null); // { type, text }
+  const [directoryBusy, setDirectoryBusy] = useState(false);
+  const [directoryTip, setDirectoryTip] = useState(null); // { type: "error"|"success"|"info", text }
+  const [directoryModal, setDirectoryModal] = useState(null); // { kind, directory }
+  const [directoryModalTip, setDirectoryModalTip] = useState(null); // { type, text }
+  const [selectedUploadFile, setSelectedUploadFile] = useState(null);
+  const [uploadDragOver, setUploadDragOver] = useState(false);
+  const [modalPreviewInfo, setModalPreviewInfo] = useState(null);
+  // modalPreviewInfo: { directoryId, directoryName, documentId, fileName, segments, fullSegments?, chunks, fullChunks?, chunkTotal? }
+  const [segmentDetailModal, setSegmentDetailModal] = useState(null); // { title, content }
+  const [chunkConfigModal, setChunkConfigModal] = useState(null); // { directoryId, directoryName, documentId, fileName }
+  const [chunkConfigForm, setChunkConfigForm] = useState({ ruleType: "TOKEN", tokenSize: 800, tokenOverlap: 200, minChunk: 100 });
+  const [chunkPreviewBusy, setChunkPreviewBusy] = useState(false);
+  const [chunkPreviewList, setChunkPreviewList] = useState([]);
+  const [chunkPreviewTotal, setChunkPreviewTotal] = useState(0);
+  const [publishCandidate, setPublishCandidate] = useState(null); // { directoryId, loading, documentId, fileName, error }
   const [msg, setMsg] = useState("");
   const [strategyForm, setStrategyForm] = useState(emptyStrategy);
   const [editingCode, setEditingCode] = useState("");
+  // On refresh: keep sidebar collapsed and do not jump to config pages.
+  const [sidebarOpen, setSidebarOpen] = useState({ system: false, ops: false, dirs: false });
+
+  const findDirectory = (directoryId) => directories.find((d) => d.id === directoryId) || null;
+  const shorten = (text, max = 260) => {
+    const s = String(text || "");
+    if (s.length <= max) return s;
+    return s.slice(0, max) + "...";
+  };
+
+  const normalizeChunkForm = (doc) => ({
+    ruleType: doc?.chunkRuleType || "TOKEN",
+    tokenSize: Number(doc?.chunkTokenSize) > 0 ? Number(doc.chunkTokenSize) : 800,
+    tokenOverlap: Number(doc?.chunkTokenOverlap) >= 0 ? Number(doc.chunkTokenOverlap) : 200,
+    minChunk: Number(doc?.chunkMinChunk) > 0 ? Number(doc.chunkMinChunk) : 100
+  });
 
   const loadAll = async () => {
-    const [dirRes, wordRes, stgRes, tRes, pRes] = await Promise.all([
-      fetch(`${KB_API}/directories`),
-      fetch(`${KB_API}/hotwords`),
-      fetch(`${KB_API}/retrieval-strategies`),
-      fetch(HUMAN_API),
-      fetch(`${KB_API}/publish-tasks`)
-    ]);
-    setDirectories(await dirRes.json());
-    setHotwords(await wordRes.json());
-    setStrategies(await stgRes.json());
-    setTickets(await tRes.json());
-    setPublishTasks(await pRes.json());
+    setDirectoryBusy(true);
+    try {
+      const [dirRes, wordRes, stgRes, tRes, pRes] = await Promise.all([
+        fetch(`${KB_API}/directories`),
+        fetch(`${KB_API}/hotwords`),
+        fetch(`${KB_API}/retrieval-strategies`),
+        fetch(HUMAN_API),
+        fetch(`${KB_API}/publish-tasks`)
+      ]);
+
+      const parseJsonOrThrow = async (res) => {
+        if (!res.ok) {
+          let msg = `HTTP ${res.status}`;
+          try {
+            const data = await res.clone().json();
+            msg = data?.message || msg;
+          } catch {
+            try {
+              const text = await res.clone().text();
+              if (text && text.trim()) msg = text.trim();
+            } catch {
+              // ignore
+            }
+          }
+          throw new Error(msg);
+        }
+        return await res.json();
+      };
+
+      const [dirs, words, stgs, ts, ps] = await Promise.all([
+        parseJsonOrThrow(dirRes),
+        parseJsonOrThrow(wordRes),
+        parseJsonOrThrow(stgRes),
+        parseJsonOrThrow(tRes),
+        parseJsonOrThrow(pRes)
+      ]);
+
+      setDirectories(Array.isArray(dirs) ? dirs : []);
+      setHotwords(Array.isArray(words) ? words : []);
+      setStrategies(Array.isArray(stgs) ? stgs : []);
+      setTickets(Array.isArray(ts) ? ts : []);
+      setPublishTasks(Array.isArray(ps) ? ps : []);
+    } catch (e) {
+      setDirectoryTip({ type: "error", text: `加载失败：${e?.message || "network error"}（请确认 system-server 7771 已启动）` });
+    } finally {
+      setDirectoryBusy(false);
+    }
   };
 
   useEffect(() => {
     void loadAll();
   }, []);
 
-  const createDirectory = async () => {
-    const name = newDirectoryName.trim();
-    if (!name) return;
-    const res = await fetch(`${KB_API}/directories`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name, description: `${name}目录待补充说明` })
-    });
-    const data = await res.json();
-    setDirectories((v) => [...v, data]);
-    setNewDirectoryName("");
-    setMsg(`目录已创建：${data.name}`);
+  const loadDocuments = async (directoryId) => {
+    if (!directoryId) return;
+    setDocsBusy(true);
+    setDocsTip(null);
+    try {
+      const res = await fetch(`${KB_API}/directories/${directoryId}/documents`);
+      if (!res.ok) throw new Error(await readErrorMessage(res));
+      const data = await res.json();
+      setActiveDirectoryDocs(Array.isArray(data) ? data : []);
+    } catch (e) {
+      setDocsTip({ type: "error", text: `加载知识失败：${e?.message || "network error"}` });
+      setActiveDirectoryDocs([]);
+    } finally {
+      setDocsBusy(false);
+    }
+  };
+
+  const openDirectoryKnowledge = async (directory) => {
+    setActiveDirectoryId(directory.id);
+    setSelectedDirectory(directory);
+    setSysSection("knowledge");
+    setSidebarOpen((v) => ({ ...v, dirs: true }));
+    await loadDocuments(directory.id);
+  };
+
+  const readErrorMessage = async (res) => {
+    try {
+      const data = await res.clone().json();
+      return data?.message || `HTTP ${res.status}`;
+    } catch {
+      try {
+        const text = await res.clone().text();
+        if (text && text.trim()) return text.trim();
+      } catch {
+        // ignore
+      }
+      return `HTTP ${res.status}`;
+    }
+  };
+
+  const createDirectory = async (nameRaw, descriptionRaw) => {
+    const name = (nameRaw || "").trim();
+    const description = (descriptionRaw || "").trim();
+    if (!name) {
+      throw new Error("请输入目录名称");
+    }
+    setDirectoryBusy(true);
+    try {
+      const res = await fetch(`${KB_API}/directories`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name, description: description || `${name}目录待补充说明` })
+      });
+      if (!res.ok) {
+        throw new Error(`创建失败：${await readErrorMessage(res)}`);
+      }
+      let data = null;
+      try {
+        data = await res.json();
+      } catch {
+        // 后端如果返回空 body，这里保证 UI 至少能提示并刷新列表
+        setDirectoryTip({ type: "info", text: "目录创建成功，但响应解析失败，已尝试刷新列表。" });
+        await loadAll();
+        return null;
+      }
+      setDirectories((v) => [...v, data]);
+      setDirectoryTip({ type: "success", text: `目录已创建：${data.name}` });
+      return data;
+    } catch (e) {
+      throw e;
+    } finally {
+      setDirectoryBusy(false);
+    }
+  };
+
+  const viewDirectory = async (directory) => {
+    setDirectoryBusy(true);
+    try {
+      const res = await fetch(`${KB_API}/directories/${directory.id}`);
+      if (!res.ok) {
+        setDirectoryTip({ type: "error", text: `查询失败：${await readErrorMessage(res)}` });
+        return;
+      }
+      const data = await res.json();
+      setSelectedDirectory(data);
+    } catch (e) {
+      setDirectoryTip({ type: "error", text: `查询失败：${e?.message || "network error"}` });
+    } finally {
+      setDirectoryBusy(false);
+    }
+  };
+
+  const startEditDirectory = (directory) => {
+    setEditingDirectory({ id: directory.id, name: directory.name || "", description: directory.description || "" });
+  };
+
+  const openCreateDirectoryModal = () => {
+    setCreatingDirectory({ name: "", description: "" });
+    setCreatingDirectoryError("");
+    setDirectoryModalTip(null);
+    setDirectoryModal({ kind: "createDirectory" });
+  };
+
+  const saveNewDirectory = async () => {
+    if (!creatingDirectory) return;
+    setCreatingDirectoryError("");
+    try {
+      const data = await createDirectory(creatingDirectory.name, creatingDirectory.description);
+      if (data) {
+        setDirectoryModal(null);
+        setCreatingDirectory(null);
+        setCreatingDirectoryError("");
+      }
+    } catch (e) {
+      setCreatingDirectoryError(e?.message || "network error");
+    }
+  };
+
+  const saveDirectory = async () => {
+    if (!editingDirectory) return;
+    const name = editingDirectory.name.trim();
+    if (!name) {
+      setDirectoryTip({ type: "error", text: "目录名称不能为空" });
+      return;
+    }
+    setDirectoryBusy(true);
+    try {
+      const res = await fetch(`${KB_API}/directories/${editingDirectory.id}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name, description: editingDirectory.description })
+      });
+      if (!res.ok) {
+        setDirectoryTip({ type: "error", text: `更新失败：${await readErrorMessage(res)}` });
+        return;
+      }
+      const data = await res.json();
+      setDirectories((v) => v.map((x) => (x.id === data.id ? data : x)));
+      setSelectedDirectory((v) => (v && v.id === data.id ? data : v));
+      setEditingDirectory(null);
+      setDirectoryModal(null);
+      setDirectoryTip({ type: "success", text: `目录已更新：${data.name}` });
+    } catch (e) {
+      setDirectoryTip({ type: "error", text: `更新失败：${e?.message || "network error"}` });
+    } finally {
+      setDirectoryBusy(false);
+    }
   };
 
   const deleteDirectory = async (directory) => {
-    if (!window.confirm(`确定删除目录「${directory.name}」吗？`)) return;
-    await fetch(`${KB_API}/directories/${directory.id}`, { method: "DELETE" });
-    setDirectories((v) => v.filter((x) => x.id !== directory.id));
-  };
-
-  const uploadPreview = async (directory) => {
-    const uploadRes = await fetch(`${KB_API}/documents/upload-preview`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ directoryId: directory.id, fileName: `${directory.name}-示例文档.pdf` })
-    });
-    const uploadData = await uploadRes.json();
-    const chunkRes = await fetch(`${KB_API}/documents/chunk-preview`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ documentId: uploadData.documentId, ruleType: "TOKEN", config: { tokenSize: 800, tokenOverlap: 200, minChunk: 100 } })
-    });
-    const chunkData = await chunkRes.json();
-    await fetch(`${KB_API}/documents/save`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        documentId: uploadData.documentId,
-        directoryId: directory.id,
-        fileName: uploadData.fileName,
-        ruleType: "TOKEN",
-        config: { tokenSize: 800, tokenOverlap: 200, minChunk: 100 }
-      })
-    });
-    setDocDrafts((v) => ({ ...v, [directory.id]: { documentId: uploadData.documentId, fileName: uploadData.fileName } }));
-    setPreviewInfo({
-      directoryName: directory.name,
-      segments: uploadData.segments || [],
-      chunks: chunkData.previews || []
-    });
-    setMsg(`已生成预览并暂存：${uploadData.fileName}`);
-  };
-
-  const publishDirectoryDoc = async (directory) => {
-    let draft = docDrafts[directory.id];
-    if (!draft) {
-      await uploadPreview(directory);
-      draft = docDrafts[directory.id];
+    setDirectoryBusy(true);
+    try {
+      const res = await fetch(`${KB_API}/directories/${directory.id}`, { method: "DELETE" });
+      if (!res.ok) {
+        setDirectoryModalTip({ type: "error", text: `删除失败：${await readErrorMessage(res)}` });
+        return;
+      }
+      setDirectories((v) => v.filter((x) => x.id !== directory.id));
+      setSelectedDirectory((v) => (v && v.id === directory.id ? null : v));
+      setEditingDirectory((v) => (v && v.id === directory.id ? null : v));
+      setDirectoryModal(null);
+      setDirectoryModalTip(null);
+      setDirectoryTip({ type: "success", text: `目录已删除：${directory.name}` });
+    } catch (e) {
+      setDirectoryModalTip({ type: "error", text: `删除失败：${e?.message || "network error"}` });
+    } finally {
+      setDirectoryBusy(false);
     }
-    const uploadRes = await fetch(`${KB_API}/documents/upload-preview`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ directoryId: directory.id, fileName: `${directory.name}-示例文档.pdf` })
+  };
+
+  const openUploadModal = (directory) => {
+    setSelectedUploadFile(null);
+    setUploadDragOver(false);
+    setModalPreviewInfo(null);
+    setSegmentDetailModal(null);
+    setDirectoryModalTip(null);
+    setDirectoryModal({ kind: "upload", directory });
+  };
+
+  const commitUploadFile = async (directory, file) => {
+    if (!file) {
+      throw new Error("请选择文件");
+    }
+    const fd = new FormData();
+    fd.append("directoryId", directory.id);
+    fd.append("file", file);
+    const res = await fetch(`${KB_API}/documents/commit-upload`, { method: "POST", body: fd });
+    if (!res.ok) {
+      throw new Error(await readErrorMessage(res));
+    }
+    const data = await res.json();
+    if (!data?.documentId) {
+      throw new Error("上传成功但未返回 documentId");
+    }
+    setModalPreviewInfo({
+      directoryId: directory.id,
+      directoryName: directory.name,
+      documentId: data.documentId,
+      fileName: data.fileName,
+      segments: (data.segments || []).map((s) => ({ ...s, content: shorten(s.content, 260) })),
+      fullSegments: null,
+      chunks: []
     });
-    const uploadData = await uploadRes.json();
-    await fetch(`${KB_API}/documents/publish`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        documentId: uploadData.documentId,
+    return data;
+  };
+
+  const loadFullSegments = async (documentId) => {
+    if (!documentId) return;
+    const res = await fetch(`${KB_API}/documents/${documentId}/segments`);
+    if (!res.ok) throw new Error(await readErrorMessage(res));
+    const data = await res.json();
+    const segments = Array.isArray(data) ? data : [];
+    setModalPreviewInfo((v) => {
+      if (!v || v.documentId !== documentId) return v;
+      return {
+        ...v,
+        fullSegments: segments,
+        segments: segments.map((s) => ({ title: s.title || `分段 ${s.segNo}`, content: shorten(s.content, 260), segNo: s.segNo }))
+      };
+    });
+  };
+
+  const loadChunksForDoc = async (documentId) => {
+    if (!documentId) return;
+    const res = await fetch(`${KB_API}/documents/${documentId}/chunks`);
+    if (!res.ok) throw new Error(await readErrorMessage(res));
+    const data = await res.json();
+    const chunks = Array.isArray(data) ? data : [];
+    setModalPreviewInfo((v) => {
+      if (!v || v.documentId !== documentId) return v;
+      return {
+        ...v,
+        fullChunks: chunks,
+        chunkTotal: chunks.length,
+        chunks: chunks.map((c) => ({ ...c, content: shorten(c.content, 400) }))
+      };
+    });
+  };
+
+  const openKnowledgePreview = async (directory, doc) => {
+    setDirectoryModalTip(null);
+      setModalPreviewInfo({
         directoryId: directory.id,
-        ruleType: "TOKEN",
-        config: { tokenSize: 800, tokenOverlap: 200, minChunk: 100 }
-      })
+        directoryName: directory.name,
+        documentId: doc.documentId,
+        fileName: doc.fileName,
+        segments: [],
+        fullSegments: null,
+        chunks: [],
+        fullChunks: [],
+        chunkTotal: 0
+      });
+    setDirectoryModal({ kind: "knowledgePreview", directory, doc });
+    setDirectoryBusy(true);
+    try {
+      await loadFullSegments(doc.documentId);
+      await loadChunksForDoc(doc.documentId);
+    } catch (e) {
+      setDirectoryModalTip({ type: "error", text: `加载预览失败：${e?.message || "network error"}` });
+    } finally {
+      setDirectoryBusy(false);
+    }
+  };
+
+  const onSelectUploadFile = async (directory, file) => {
+    setSelectedUploadFile(file || null);
+    setUploadDragOver(false);
+    setModalPreviewInfo(null);
+    setDirectoryModalTip(null);
+    if (!file) return;
+    // Requirement: until user explicitly saves/commits, do not persist anything.
+    // `/documents/upload` is preview-only and must not write DB.
+    setDirectoryBusy(true);
+    try {
+      const fd = new FormData();
+      fd.append("directoryId", directory.id);
+      fd.append("file", file);
+      const res = await fetch(`${KB_API}/documents/upload`, { method: "POST", body: fd });
+      if (!res.ok) {
+        throw new Error(await readErrorMessage(res));
+      }
+      const data = await res.json();
+      const segs = Array.isArray(data?.segments) ? data.segments : [];
+      const fullSegments = segs.map((s, idx) => ({
+        segNo: idx + 1,
+        title: s?.title || `分段 ${idx + 1}`,
+        content: s?.content || ""
+      }));
+      setModalPreviewInfo({
+        directoryId: directory.id,
+        directoryName: directory.name,
+        documentId: null, // not saved yet
+        fileName: data?.fileName || file.name,
+        segments: fullSegments.map((s) => ({ title: s.title, content: shorten(s.content, 260), segNo: s.segNo })),
+        fullSegments,
+        chunks: []
+      });
+    } catch (e) {
+      setDirectoryModalTip({ type: "error", text: `生成预览失败：${e?.message || "network error"}` });
+    } finally {
+      setDirectoryBusy(false);
+    }
+  };
+
+  const commitCurrentUpload = async (directory) => {
+    if (modalPreviewInfo?.documentId) return modalPreviewInfo.documentId;
+    if (!selectedUploadFile) {
+      setDirectoryModalTip({ type: "error", text: "请先选择文件" });
+      return null;
+    }
+    setDirectoryBusy(true);
+    try {
+      const data = await commitUploadFile(directory, selectedUploadFile);
+      await loadFullSegments(data.documentId);
+      await loadAll(); // refresh left badge counts
+      setDirectoryModalTip({ type: "success", text: "已沉淀入库，可继续开始分片" });
+      return data.documentId;
+    } catch (e) {
+      setDirectoryModalTip({ type: "error", text: `保存失败：${e?.message || "network error"}` });
+      return null;
+    } finally {
+      setDirectoryBusy(false);
+    }
+  };
+
+  const saveCurrentUploadAndGoList = async (directory) => {
+    const savedFileName = modalPreviewInfo?.fileName || selectedUploadFile?.name || "";
+    const docId = await commitCurrentUpload(directory);
+    if (!docId) return;
+
+    // Close upload modal and jump back to knowledge list.
+    setDirectoryModal(null);
+    setSelectedUploadFile(null);
+    setUploadDragOver(false);
+    setSegmentDetailModal(null);
+    setModalPreviewInfo(null);
+    setDirectoryModalTip(null);
+
+    setSysSection("knowledge");
+    setActiveDirectoryId(directory.id);
+    setSidebarOpen((v) => ({ ...v, dirs: true }));
+    await loadDocuments(directory.id);
+    setDocsTip({ type: "success", text: `已沉淀入库：${directory.name}${savedFileName ? " / " + savedFileName : ""}` });
+  };
+
+  const loadChunkPreview = async (documentId, form) => {
+    if (!documentId) return null;
+    const payload = {
+      documentId,
+      ruleType: form.ruleType,
+      config: {
+        tokenSize: Number(form.tokenSize),
+        tokenOverlap: Number(form.tokenOverlap),
+        minChunk: Number(form.minChunk)
+      }
+    };
+    setChunkPreviewBusy(true);
+    try {
+      const chunkRes = await fetch(`${KB_API}/documents/chunk-preview`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload)
+      });
+      if (!chunkRes.ok) throw new Error(await readErrorMessage(chunkRes));
+      const chunkData = await chunkRes.json();
+      const previews = Array.isArray(chunkData?.previews) ? chunkData.previews : [];
+      setChunkPreviewList(previews);
+      setChunkPreviewTotal(Number(chunkData?.totalChunks) || previews.length || 0);
+      return { payload, previews, totalChunks: Number(chunkData?.totalChunks) || previews.length || 0 };
+    } catch (e) {
+      setDirectoryModalTip({ type: "error", text: `分片预览失败：${e?.message || "network error"}` });
+      return null;
+    } finally {
+      setChunkPreviewBusy(false);
+    }
+  };
+
+  const startAssignChunks = async (directory) => {
+    const docId = modalPreviewInfo?.documentId || (await commitCurrentUpload(directory));
+    if (!docId) return;
+    let form = { ruleType: "TOKEN", tokenSize: 800, tokenOverlap: 200, minChunk: 100 };
+    try {
+      const res = await fetch(`${KB_API}/documents/${docId}`);
+      if (res.ok) {
+        const doc = await res.json();
+        form = normalizeChunkForm(doc);
+      }
+    } catch {
+      // Keep default values when detail loading fails.
+    }
+    setChunkConfigForm(form);
+    setChunkPreviewList([]);
+    setChunkPreviewTotal(0);
+    setDirectoryModalTip(null);
+    setChunkConfigModal({
+      directoryId: directory.id,
+      directoryName: directory.name,
+      documentId: docId,
+      fileName: modalPreviewInfo?.fileName || selectedUploadFile?.name || ""
     });
-    await loadAll();
-    setMsg(`目录 ${directory.name} 已提交发布任务`);
+
+  };
+
+  useEffect(() => {
+    if (!chunkConfigModal?.documentId) return;
+    const timer = setTimeout(() => {
+      void loadChunkPreview(chunkConfigModal.documentId, chunkConfigForm);
+    }, 220);
+    return () => clearTimeout(timer);
+  }, [chunkConfigModal?.documentId, chunkConfigForm.ruleType, chunkConfigForm.tokenSize, chunkConfigForm.tokenOverlap, chunkConfigForm.minChunk]);
+
+  const runAssignChunks = async () => {
+    if (!chunkConfigModal?.documentId) return;
+    const savedDirectoryId = chunkConfigModal.directoryId;
+    const savedDirectoryName = chunkConfigModal.directoryName;
+    const savedFileName = chunkConfigModal.fileName;
+    setDirectoryBusy(true);
+    try {
+      const previewResult = await loadChunkPreview(chunkConfigModal.documentId, chunkConfigForm);
+      if (!previewResult) return;
+      const { payload, previews, totalChunks } = previewResult;
+
+      const saveRes = await fetch(`${KB_API}/documents/save`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          documentId: chunkConfigModal.documentId,
+          directoryId: chunkConfigModal.directoryId,
+          fileName: chunkConfigModal.fileName,
+          ruleType: chunkConfigForm.ruleType,
+          config: payload.config
+        })
+      });
+      if (!saveRes.ok) throw new Error(await readErrorMessage(saveRes));
+
+      setModalPreviewInfo((v) => {
+        if (!v || v.documentId !== chunkConfigModal.documentId) return v;
+        return { ...v, chunkTotal: totalChunks, fullChunks: previews || [], chunks: (previews || []).map((x) => ({ ...x, content: shorten(x.content, 400) })) };
+      });
+      setDirectoryTip({ type: "success", text: "保存成功：分段/分片已落库" });
+      setChunkConfigModal(null);
+      setChunkPreviewList([]);
+      setChunkPreviewTotal(0);
+      await loadAll();
+      if (activeDirectoryId) {
+        await loadDocuments(activeDirectoryId);
+      }
+
+      // After save, jump to knowledge list and show the saved doc.
+      setDirectoryModal(null);
+      setSegmentDetailModal(null);
+      setSelectedUploadFile(null);
+      setModalPreviewInfo(null);
+      setDirectoryModalTip(null);
+      setSysSection("knowledge");
+      setActiveDirectoryId(savedDirectoryId);
+      setSidebarOpen((v) => ({ ...v, dirs: true }));
+      await loadDocuments(savedDirectoryId);
+      setDocsTip({ type: "success", text: `保存成功：${savedDirectoryName || "知识库"} / ${savedFileName || "文件"}（已加入知识列表）` });
+    } catch (e) {
+      setDirectoryModalTip({ type: "error", text: `保存分片方案失败：${e?.message || "network error"}` });
+    } finally {
+      setDirectoryBusy(false);
+    }
+  };
+
+  const loadLatestSavedDoc = async (directory) => {
+    setPublishCandidate({ directoryId: directory.id, loading: true, documentId: "", fileName: "", error: "" });
+    try {
+      const res = await fetch(`${KB_API}/directories/${directory.id}/documents/latest`);
+      if (!res.ok) {
+        setPublishCandidate({ directoryId: directory.id, loading: false, documentId: "", fileName: "", error: await readErrorMessage(res) });
+        return;
+      }
+      const data = await res.json();
+      setPublishCandidate({
+        directoryId: directory.id,
+        loading: false,
+        documentId: data?.documentId || "",
+        fileName: data?.fileName || "",
+        error: ""
+      });
+    } catch (e) {
+      setPublishCandidate({ directoryId: directory.id, loading: false, documentId: "", fileName: "", error: e?.message || "network error" });
+    }
+  };
+
+  const publishDirectoryDoc = async (directory, documentId) => {
+    if (!directory?.id) {
+      setDirectoryTip({ type: "error", text: "发布失败：未找到当前知识库" });
+      return;
+    }
+    if (!documentId) {
+      setDirectoryTip({ type: "error", text: "发布失败：当前目录没有已保存的文档（请先上传并开始分片）" });
+      return;
+    }
+    setDirectoryBusy(true);
+    setDirectoryTip(null);
+    try {
+      const publishRes = await fetch(`${KB_API}/documents/publish`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          documentId,
+          directoryId: directory.id,
+          ruleType: "TOKEN",
+          config: { tokenSize: 800, tokenOverlap: 200, minChunk: 100 }
+        })
+      });
+      if (!publishRes.ok) {
+        setDirectoryTip({ type: "error", text: `发布失败：${await readErrorMessage(publishRes)}` });
+        return;
+      }
+      await loadAll();
+      if (activeDirectoryId) {
+        await loadDocuments(activeDirectoryId);
+      }
+      setDirectoryTip({ type: "success", text: `目录 ${directory.name} 已提交发布任务` });
+    } catch (e) {
+      setDirectoryTip({ type: "error", text: `发布失败：${e?.message || "network error"}` });
+    } finally {
+      setDirectoryBusy(false);
+    }
+  };
+
+  const deleteDocument = async (doc) => {
+    if (!doc?.documentId) return;
+    setDocsBusy(true);
+    setDocsTip(null);
+    try {
+      const res = await fetch(`${KB_API}/documents/${doc.documentId}`, { method: "DELETE" });
+      if (!res.ok) throw new Error(await readErrorMessage(res));
+      await loadDocuments(activeDirectoryId);
+      await loadAll();
+      setDocsTip({ type: "success", text: `已删除知识：${doc.fileName || doc.documentId}` });
+    } catch (e) {
+      setDocsTip({ type: "error", text: `删除失败：${e?.message || "network error"}` });
+    } finally {
+      setDocsBusy(false);
+    }
   };
 
   const saveStrategy = async () => {
@@ -246,46 +782,571 @@ function AdminView() {
   return (
     <div className="container">
       <aside className="left-sidebar">
-        <h2>后台管理</h2>
-        <ul>{adminSections.map((item) => <li key={item.key} className={section === item.key ? "selected" : ""} onClick={() => setSection(item.key)}>{item.label}</li>)}</ul>
+        <h2>管理后台</h2>
+
+        <div className="sidebar-group">
+          <button className="sidebar-title-btn" type="button" onClick={() => setSidebarOpen((v) => ({ ...v, dirs: !v.dirs }))}>
+            <span>知识库</span>
+            <span className={`chev${sidebarOpen.dirs ? "" : " closed"}`}>▾</span>
+          </button>
+          <ul className={`sidebar-list dir-list${sidebarOpen.dirs ? "" : " collapsed"}`}>
+            {directories.map((d) => (
+              <li
+                key={d.id}
+                className={activeDirectoryId === d.id && sysSection === "knowledge" ? "selected" : ""}
+                onClick={() => void openDirectoryKnowledge(d)}
+                title={d.description || d.name}
+              >
+                <span className="dir-name">{d.name}</span>
+                <span className="dir-badge">{Number(d.documentCount || 0)}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+
+        <div className="sidebar-group">
+          <button className="sidebar-title-btn" type="button" onClick={() => setSidebarOpen((v) => ({ ...v, ops: !v.ops }))}>
+            <span>运营管理</span>
+            <span className={`chev${sidebarOpen.ops ? "" : " closed"}`}>▾</span>
+          </button>
+          <ul className={`sidebar-list${sidebarOpen.ops ? "" : " collapsed"}`}>
+            <li className={sysSection === "hotwords" ? "selected" : ""} onClick={() => setSysSection("hotwords")}>热词搜索</li>
+            <li className={sysSection === "publish" ? "selected" : ""} onClick={() => setSysSection("publish")}>发布任务</li>
+            <li className={sysSection === "advisor" ? "selected" : ""} onClick={() => setSysSection("advisor")}>人工顾问</li>
+          </ul>
+        </div>
+
+        <div className="sidebar-group">
+          <button className="sidebar-title-btn" type="button" onClick={() => setSidebarOpen((v) => ({ ...v, system: !v.system }))}>
+            <span>系统管理</span>
+            <span className={`chev${sidebarOpen.system ? "" : " closed"}`}>▾</span>
+          </button>
+          <ul className={`sidebar-list${sidebarOpen.system ? "" : " collapsed"}`}>
+            <li className={sysSection === "directories" ? "selected" : ""} onClick={() => setSysSection("directories")}>知识库配置</li>
+            <li className={sysSection === "config" ? "selected" : ""} onClick={() => setSysSection("config")}>检索策略</li>
+          </ul>
+        </div>
       </aside>
       <div className="right-content">
-        {section === "directory" && (
+        {sysSection === "home" && (
+          <div className="column">
+            <h2>管理后台</h2>
+            <div className="list-card">
+              <strong>从这里开始</strong>
+              <span>选择一个入口</span>
+              <p>展开左侧「知识库」选择目录进入知识列表；或展开「系统管理」进入知识库配置。</p>
+            </div>
+          </div>
+        )}
+
+        {sysSection === "directories" && (
           <div className="column">
             <div className="section-header">
-              <div><h2>目录管理</h2><p>创建目录并维护知识文档。</p></div>
-              <div className="create-directory">
-                <input value={newDirectoryName} onChange={(e) => setNewDirectoryName(e.target.value)} placeholder="输入目录名称" />
-                <button onClick={createDirectory}>新建目录</button>
+              <div><h2>知识库配置</h2><p>新增/编辑/删除目录（创建后会出现在左侧“知识库”列表）。</p></div>
+              <div className="create-directory-wrap">
+                <div className="create-directory">
+                  <button onClick={openCreateDirectoryModal}>新建目录</button>
+                  <button className="secondary" onClick={() => void loadAll()}>刷新</button>
+                </div>
+                {directoryTip && (
+                  <div className={`inline-alert ${directoryTip.type}`} role={directoryTip.type === "error" ? "alert" : "status"}>
+                    {directoryTip.text}
+                  </div>
+                )}
               </div>
             </div>
-            <table className="data-table"><thead><tr><th>目录</th><th>文档数量</th><th>说明</th><th>操作</th></tr></thead><tbody>
-              {directories.map((item) => <tr key={item.id}><td>{item.name}</td><td>{item.documentCount}</td><td>{item.description}</td><td className="row-actions"><button onClick={() => uploadPreview(item)}>上传预览</button><button onClick={() => publishDirectoryDoc(item)}>发布知识</button><button className="secondary" onClick={() => deleteDirectory(item)}>删除</button></td></tr>)}
-            </tbody></table>
-            {msg && <p className="status-text">{msg}</p>}
-            {previewInfo && (
-              <div className="preview-block">
-                <div className="section-title">最近预览目录：{previewInfo.directoryName}</div>
-                <div className="segment-grid">
-                  {previewInfo.segments.map((s, i) => <div key={`s-${i}`} className="segment-block"><div className="segment-number">分段 {i + 1}</div><div className="segment-content">{s.content}</div></div>)}
+
+            <table className="data-table">
+              <thead><tr><th>目录</th><th>文档数量</th><th>说明</th><th>操作</th></tr></thead>
+              <tbody>
+                {directories.map((item) => (
+                  <tr key={item.id}>
+                    <td>{item.name}</td>
+                    <td>{item.documentCount}</td>
+                    <td>{item.description}</td>
+                    <td className="row-actions">
+                      <button onClick={() => { setDirectoryModalTip(null); setDirectoryModal({ kind: "view", directory: item }); void viewDirectory(item); }}>查看</button>
+                      <button onClick={() => { setDirectoryModalTip(null); startEditDirectory(item); setDirectoryModal({ kind: "edit", directory: item }); }}>编辑</button>
+                      <button className="secondary" onClick={() => { setDirectoryModalTip(null); setDirectoryModal({ kind: "confirmDelete", directory: item }); }}>删除</button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+
+            {directoryModal?.kind === "view" && (
+              <Modal title="目录详情" onClose={() => setDirectoryModal(null)}>
+                {!selectedDirectory || selectedDirectory.id !== directoryModal.directory.id ? (
+                  <div className="sn-modal-skeleton">加载中...</div>
+                ) : (
+                  <div className="sn-modal-kv">
+                    <div><span className="sn-k">ID</span><span className="sn-v mono">{selectedDirectory.id}</span></div>
+                    <div><span className="sn-k">名称</span><span className="sn-v">{selectedDirectory.name}</span></div>
+                    <div><span className="sn-k">文档数量</span><span className="sn-v">{selectedDirectory.documentCount}</span></div>
+                    <div><span className="sn-k">说明</span><span className="sn-v">{selectedDirectory.description || "-"}</span></div>
+                  </div>
+                )}
+                <div className="sn-modal-footer">
+                  <button className="secondary" onClick={() => setDirectoryModal(null)}>关闭</button>
                 </div>
-                <div className="section-title" style={{ marginTop: 12 }}>分片预览（TOKEN）</div>
-                <div className="segment-grid">
-                  {previewInfo.chunks.map((s, i) => <div key={`c-${i}`} className="segment-block"><div className="segment-number">分片 {i + 1}</div><div className="segment-content">{s.content}</div></div>)}
+              </Modal>
+            )}
+
+            {directoryModal?.kind === "edit" && (
+              <Modal title="编辑目录" onClose={() => { setDirectoryModal(null); setEditingDirectory(null); }}>
+                {editingDirectory ? (
+                  <>
+                    <div className="sn-modal-kv">
+                      <div><span className="sn-k">ID</span><span className="sn-v mono">{editingDirectory.id}</span></div>
+                    </div>
+                    <div className="form-group" style={{ marginTop: 10 }}>
+                      <label>名称</label>
+                      <input value={editingDirectory.name} onChange={(e) => setEditingDirectory({ ...editingDirectory, name: e.target.value })} />
+                    </div>
+                    <div className="form-group">
+                      <label>说明</label>
+                      <input value={editingDirectory.description} onChange={(e) => setEditingDirectory({ ...editingDirectory, description: e.target.value })} />
+                    </div>
+                    <div className="sn-modal-footer">
+                      <button onClick={saveDirectory} disabled={directoryBusy}>保存</button>
+                      <button className="secondary" onClick={() => { setDirectoryModal(null); setEditingDirectory(null); }} disabled={directoryBusy}>取消</button>
+                    </div>
+                  </>
+                ) : (
+                  <div className="sn-modal-skeleton">加载中...</div>
+                )}
+              </Modal>
+            )}
+
+            {directoryModal?.kind === "createDirectory" && (
+              <Modal title="新建目录" onClose={() => { setDirectoryModal(null); setCreatingDirectory(null); setCreatingDirectoryError(""); }}>
+                {creatingDirectory ? (
+                  <>
+                    <div className="form-group">
+                      <label>名称</label>
+                      <input
+                        value={creatingDirectory.name}
+                        onChange={(e) => { setCreatingDirectory({ ...creatingDirectory, name: e.target.value }); if (creatingDirectoryError) setCreatingDirectoryError(""); }}
+                        aria-invalid={Boolean(creatingDirectoryError)}
+                        placeholder="请输入目录名称"
+                      />
+                      {creatingDirectoryError && <div className="field-error" role="alert">{creatingDirectoryError}</div>}
+                    </div>
+                    <div className="form-group">
+                      <label>说明</label>
+                      <input
+                        value={creatingDirectory.description}
+                        onChange={(e) => setCreatingDirectory({ ...creatingDirectory, description: e.target.value })}
+                        placeholder="可选：目录说明"
+                      />
+                    </div>
+                    <div className="sn-modal-footer">
+                      <button onClick={saveNewDirectory} disabled={directoryBusy}>创建</button>
+                      <button className="secondary" onClick={() => { setDirectoryModal(null); setCreatingDirectory(null); setCreatingDirectoryError(""); }} disabled={directoryBusy}>取消</button>
+                    </div>
+                  </>
+                ) : (
+                  <div className="sn-modal-skeleton">加载中...</div>
+                )}
+              </Modal>
+            )}
+
+            {directoryModal?.kind === "confirmDelete" && (
+              <Modal title="删除目录" onClose={() => { setDirectoryModal(null); setDirectoryModalTip(null); }}>
+                <div className="sn-confirm-block danger">
+                  <div className="sn-confirm-icon">!</div>
+                  <div className="sn-confirm-title">确定删除这个目录？</div>
+                  <div className="sn-confirm-target">{directoryModal.directory.name}</div>
+                  <p className="sn-confirm-text">删除后将无法恢复。若后续仍需使用，需要重新创建目录。</p>
                 </div>
+                {directoryModalTip && (
+                  <div className={`inline-alert ${directoryModalTip.type} modal-inline-alert`} role="alert">
+                    {directoryModalTip.text}
+                  </div>
+                )}
+                <div className="sn-modal-footer confirm">
+                  <button className="danger" onClick={() => void deleteDirectory(directoryModal.directory)} disabled={directoryBusy}>确认删除</button>
+                  <button className="secondary" onClick={() => { setDirectoryModal(null); setDirectoryModalTip(null); }} disabled={directoryBusy}>取消</button>
+                </div>
+              </Modal>
+            )}
+
+          </div>
+        )}
+
+        {sysSection === "knowledge" && (
+          <div className="column">
+            <div className="section-header">
+              <div>
+                <h2>知识列表</h2>
+                <p>目录：{findDirectory(activeDirectoryId)?.name || activeDirectoryId || "-"}</p>
               </div>
+              <div className="button-row">
+                <button onClick={() => { const dir = findDirectory(activeDirectoryId); if (dir) openUploadModal(dir); }} disabled={!activeDirectoryId || docsBusy}>新增知识</button>
+                <button className="secondary" onClick={() => void loadDocuments(activeDirectoryId)} disabled={!activeDirectoryId || docsBusy}>刷新</button>
+              </div>
+            </div>
+
+            {docsTip && (
+              <div className={`inline-alert ${docsTip.type}`} role={docsTip.type === "error" ? "alert" : "status"}>
+                {docsTip.text}
+              </div>
+            )}
+
+            {docsBusy && <div className="sn-modal-skeleton">加载中...</div>}
+
+            {!docsBusy && (
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th>文件名</th>
+                    <th>状态</th>
+                    <th>更新时间</th>
+                    <th>操作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {activeDirectoryDocs.map((doc) => (
+                    <tr key={doc.documentId}>
+                      <td>{doc.fileName || doc.documentId}</td>
+                      <td>{doc.status || "-"}</td>
+                      <td>{doc.updatedAt ? String(doc.updatedAt).replace("T", " ").slice(0, 19) : "-"}</td>
+                      <td className="row-actions">
+                        <button onClick={() => { const dir = findDirectory(activeDirectoryId); if (dir) { void openKnowledgePreview(dir, doc); } }}>查看</button>
+                        <button onClick={() => { const dir = findDirectory(activeDirectoryId); if (dir) { openUploadModal(dir); } }}>上传新版本</button>
+                        <button onClick={() => { const dir = findDirectory(activeDirectoryId); if (dir) { setDirectoryModalTip(null); setModalPreviewInfo({ directoryId: dir.id, directoryName: dir.name, documentId: doc.documentId, fileName: doc.fileName, segments: [], chunks: [] }); void startAssignChunks(dir); } }} disabled={directoryBusy}>配置分片</button>
+                        <button onClick={() => { const dir = findDirectory(activeDirectoryId); if (dir) { setDirectoryModalTip(null); setDirectoryModal({ kind: "confirmPublishDoc", directory: dir, doc }); } }}>发布</button>
+                        <button className="secondary" onClick={() => void deleteDocument(doc)} disabled={docsBusy}>删除</button>
+                      </td>
+                    </tr>
+                  ))}
+                  {!activeDirectoryDocs.length && (
+                    <tr><td colSpan={4} style={{ color: "#6b7280" }}>暂无知识，点击右上角“新增知识”上传文件。</td></tr>
+                  )}
+                </tbody>
+              </table>
+            )}
+
+            {directoryModal?.kind === "upload" && (
+              <Modal
+                title={`上传知识 · ${directoryModal.directory.name}`}
+                wide
+                onClose={() => {
+                  setDirectoryModal(null);
+                  setSelectedUploadFile(null);
+                  setUploadDragOver(false);
+                  setModalPreviewInfo(null);
+                  setSegmentDetailModal(null);
+                  setDirectoryModalTip(null);
+                }}
+              >
+                <div className="upload-panel">
+                  <label
+                    className={`upload-dropzone${uploadDragOver ? " dragover" : ""}`}
+                    onDragOver={(e) => { e.preventDefault(); setUploadDragOver(true); }}
+                    onDragLeave={() => setUploadDragOver(false)}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      const file = e.dataTransfer?.files?.[0] || null;
+                      void onSelectUploadFile(directoryModal.directory, file);
+                    }}
+                  >
+                    <input
+                      type="file"
+                      className="upload-input"
+                      onChange={(e) => void onSelectUploadFile(directoryModal.directory, e.target.files?.[0] || null)}
+                    />
+                    <span className="upload-dropzone-title">选择文件上传</span>
+                    <span className="upload-dropzone-subtitle">
+                      选择文件后将自动生成分段预览；点击“沉淀入库”保存到知识库；或点击“开始分片”自动保存并进入分片配置
+                    </span>
+                    <span className="upload-dropzone-file">
+                      {selectedUploadFile ? selectedUploadFile.name : "未选择文件"}
+                    </span>
+                  </label>
+                </div>
+
+                {directoryModalTip && (
+                  <div className={`inline-alert ${directoryModalTip.type} modal-inline-alert`} role="alert">
+                    {directoryModalTip.text}
+                  </div>
+                )}
+
+                {modalPreviewInfo && (
+                  <div className="preview-block modal-preview-block">
+                    <div className="section-title">分段预览</div>
+                    <div className="preview-meta">
+                      文件：{modalPreviewInfo.fileName || "-"} · 文档ID：{modalPreviewInfo.documentId || "-"}
+                    </div>
+                    <div className="preview-scroll">
+                      <div className="segment-grid">
+                        {modalPreviewInfo.segments.map((s, i) => (
+                          <div
+                            key={`s-${i}`}
+                            className="segment-block clickable"
+                            onClick={() => {
+                              const segNo = s.segNo || (i + 1);
+                              const full = modalPreviewInfo.fullSegments?.find((x) => Number(x.segNo) === Number(segNo));
+                              if (full) {
+                                setSegmentDetailModal({ title: full.title || `分段 ${segNo}`, content: full.content });
+                              } else {
+                                // Should rarely happen: segments are auto-loaded, but keep a safe fallback.
+                                void loadFullSegments(modalPreviewInfo.documentId).then(() => {
+                                  setModalPreviewInfo((v) => {
+                                    const f = v?.fullSegments?.find((x) => Number(x.segNo) === Number(segNo));
+                                    if (f) setSegmentDetailModal({ title: f.title || `分段 ${segNo}`, content: f.content });
+                                    return v;
+                                  });
+                                });
+                              }
+                            }}
+                            role="button"
+                            tabIndex={0}
+                          >
+                            <div className="segment-number">{s.title || `分段 ${i + 1}`}</div>
+                            <div className="segment-content">{s.content}</div>
+                          </div>
+                        ))}
+                      </div>
+                      {modalPreviewInfo.chunks?.length > 0 && (
+                        <>
+                          <div className="section-title" style={{ marginTop: 12 }}>分片预览</div>
+                          <div className="segment-grid">
+                            {modalPreviewInfo.chunks.map((s, i) => (
+                              <div
+                                key={`c-${i}`}
+                                className="segment-block clickable"
+                                onClick={() => {
+                                  const full = modalPreviewInfo.fullChunks?.[i];
+                                  setSegmentDetailModal({ title: full?.title || s.title || `分片 ${i + 1}`, content: full?.content || s.content || "" });
+                                }}
+                                role="button"
+                                tabIndex={0}
+                              >
+                                <div className="segment-number">{s.title || `分片 ${i + 1}`}</div>
+                                <div className="segment-content">{s.content}</div>
+                              </div>
+                            ))}
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                <div className="sn-modal-footer">
+                  <button onClick={() => void saveCurrentUploadAndGoList(directoryModal.directory)} disabled={directoryBusy || !selectedUploadFile || !!modalPreviewInfo?.documentId}>沉淀入库</button>
+                  <button className="secondary" onClick={() => void startAssignChunks(directoryModal.directory)} disabled={directoryBusy || (!selectedUploadFile && !modalPreviewInfo)}>开始分片</button>
+                  <button
+                    className="secondary"
+                    onClick={() => {
+                      setDirectoryModal(null);
+                      setSelectedUploadFile(null);
+                      setModalPreviewInfo(null);
+                      setSegmentDetailModal(null);
+                      setDirectoryModalTip(null);
+                    }}
+                    disabled={directoryBusy}
+                  >
+                    关闭
+                  </button>
+                </div>
+              </Modal>
+            )}
+
+            {directoryModal?.kind === "knowledgePreview" && (
+              <Modal title={`查看知识 · ${directoryModal.doc?.fileName || directoryModal.doc?.documentId || ""}`} wide onClose={() => { setDirectoryModal(null); setDirectoryModalTip(null); setSegmentDetailModal(null); }}>
+                {directoryModalTip && (
+                  <div className={`inline-alert ${directoryModalTip.type} modal-inline-alert`} role="alert">
+                    {directoryModalTip.text}
+                  </div>
+                )}
+                {modalPreviewInfo && (
+                  <div className="preview-block modal-preview-block">
+                    <div className="section-title">分段预览</div>
+                    <div className="preview-meta">
+                      文件：{modalPreviewInfo.fileName || "-"} · 文档ID：{modalPreviewInfo.documentId || "-"}
+                    </div>
+                    <div className="preview-scroll">
+                      <div className="segment-grid">
+                        {modalPreviewInfo.segments.map((s, i) => (
+                          <div
+                            key={`vs-${i}`}
+                            className="segment-block clickable"
+                            onClick={() => {
+                              const segNo = s.segNo || (i + 1);
+                              const full = modalPreviewInfo.fullSegments?.find((x) => Number(x.segNo) === Number(segNo));
+                              if (full) setSegmentDetailModal({ title: full.title || `分段 ${segNo}`, content: full.content });
+                            }}
+                            role="button"
+                            tabIndex={0}
+                          >
+                            <div className="segment-number">{s.title || `分段 ${i + 1}`}</div>
+                            <div className="segment-content">{s.content}</div>
+                          </div>
+                        ))}
+                      </div>
+                      {modalPreviewInfo.chunks?.length > 0 && (
+                        <>
+                          <div className="section-title" style={{ marginTop: 12 }}>分片预览</div>
+                          <div className="segment-grid">
+                            {modalPreviewInfo.chunks.map((s, i) => (
+                              <div
+                                key={`vc-${i}`}
+                                className="segment-block clickable"
+                                onClick={() => {
+                                  const full = modalPreviewInfo.fullChunks?.[i];
+                                  setSegmentDetailModal({ title: full?.title || s.title || `分片 ${i + 1}`, content: full?.content || s.content || "" });
+                                }}
+                                role="button"
+                                tabIndex={0}
+                              >
+                                <div className="segment-number">{s.title || `分片 ${i + 1}`}</div>
+                                <div className="segment-content">{s.content}</div>
+                              </div>
+                            ))}
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                )}
+                <div className="sn-modal-footer">
+                  <button onClick={() => { const dir = findDirectory(activeDirectoryId); if (dir) startAssignChunks(dir); }} disabled={directoryBusy || !modalPreviewInfo?.documentId}>配置分片</button>
+                  <button className="secondary" onClick={() => setDirectoryModal(null)} disabled={directoryBusy}>关闭</button>
+                </div>
+              </Modal>
+            )}
+
+            {segmentDetailModal && (
+              <Modal title={segmentDetailModal.title || "分段详情"} wide onClose={() => setSegmentDetailModal(null)} zIndex={2400}>
+                <pre className="segment-full">{segmentDetailModal.content || ""}</pre>
+                <div className="sn-modal-footer">
+                  <button className="secondary" onClick={() => setSegmentDetailModal(null)}>关闭</button>
+                </div>
+              </Modal>
+            )}
+
+            {chunkConfigModal && (
+              <Modal title="分片配置与预览" wide onClose={() => { setChunkConfigModal(null); setChunkPreviewList([]); setChunkPreviewTotal(0); }} zIndex={2300}>
+                <div className="chunk-workbench">
+                  <section className="chunk-workbench-panel chunk-workbench-config">
+                    <div className="chunk-workbench-head">
+                      <div className="section-title">分片规则</div>
+                      <p>修改规则后，右侧预览会基于真实上传文件自动刷新。</p>
+                    </div>
+                    <div className="sn-modal-kv chunk-kv">
+                      <div><span className="sn-k">所属知识库</span><span className="sn-v">{chunkConfigModal.directoryName}</span></div>
+                      <div><span className="sn-k">文件名称</span><span className="sn-v">{chunkConfigModal.fileName}</span></div>
+                      <div><span className="sn-k">文档ID</span><span className="sn-v mono">{chunkConfigModal.documentId}</span></div>
+                    </div>
+                    <div className="chunk-stat-strip">
+                      <div className="chunk-stat-card accent">
+                        <span className="chunk-stat-label">预览分片数</span>
+                        <strong>{chunkPreviewList.length}</strong>
+                      </div>
+                      <div className="chunk-stat-card">
+                        <span className="chunk-stat-label">总分片数</span>
+                        <strong>{chunkPreviewTotal}</strong>
+                      </div>
+                    </div>
+                    <div className="chunk-form-grid">
+                      <div className="chunk-form-item">
+                        <label>分片规则</label>
+                        <select value={chunkConfigForm.ruleType} onChange={(e) => setChunkConfigForm({ ...chunkConfigForm, ruleType: e.target.value })}>
+                          <option value="TOKEN">按字数切分</option>
+                          <option value="SENTENCE">按句子切分</option>
+                          <option value="PARAGRAPH">按段落切分</option>
+                          <option value="RECURSIVE">递归切分</option>
+                          <option value="HEADING">按标题切分</option>
+                          <option value="PARENT_CHILD">父子分片</option>
+                        </select>
+                      </div>
+                      <div className="chunk-form-item">
+                        <label>单片大小</label>
+                        <input type="number" value={chunkConfigForm.tokenSize} onChange={(e) => setChunkConfigForm({ ...chunkConfigForm, tokenSize: e.target.value })} />
+                        <span className="chunk-form-help">建议控制单个分片的文本长度</span>
+                      </div>
+                      <div className="chunk-form-item">
+                        <label>重叠长度</label>
+                        <input type="number" value={chunkConfigForm.tokenOverlap} onChange={(e) => setChunkConfigForm({ ...chunkConfigForm, tokenOverlap: e.target.value })} />
+                        <span className="chunk-form-help">相邻分片保留的上下文长度</span>
+                      </div>
+                      <div className="chunk-form-item">
+                        <label>最小分片</label>
+                        <input type="number" value={chunkConfigForm.minChunk} onChange={(e) => setChunkConfigForm({ ...chunkConfigForm, minChunk: e.target.value })} />
+                        <span className="chunk-form-help">避免生成过短的无效分片</span>
+                      </div>
+                    </div>
+                    {directoryModalTip && (
+                      <div className={`inline-alert ${directoryModalTip.type} modal-inline-alert`} role="alert">
+                        {directoryModalTip.text}
+                      </div>
+                    )}
+                    <div className="sn-modal-footer chunk-footer">
+                      <button onClick={() => void runAssignChunks()} disabled={directoryBusy || chunkPreviewBusy}>保存分片方案</button>
+                      <button className="secondary" onClick={() => { setChunkConfigModal(null); setChunkPreviewList([]); setChunkPreviewTotal(0); }} disabled={directoryBusy}>关闭</button>
+                    </div>
+                  </section>
+                  <section className="chunk-workbench-panel chunk-workbench-preview">
+                    <div className="chunk-workbench-head">
+                      <div className="section-title">分片预览</div>
+                      <p>{chunkPreviewBusy ? "正在根据完整文件重新生成分片..." : `当前展示 ${chunkPreviewList.length} 条，完整分片共 ${chunkPreviewTotal} 条`}</p>
+                    </div>
+                    <div className="chunk-preview-scroll">
+                      {chunkPreviewList.length ? (
+                        <div className="chunk-preview-list">
+                          {chunkPreviewList.map((item, idx) => (
+                            <div key={`cp-${idx}`} className="segment-block clickable" onClick={() => setSegmentDetailModal({ title: item.title || `分片 ${idx + 1}`, content: item.content || "" })} role="button" tabIndex={0}>
+                              <div className="segment-number">{item.title || `分片 ${idx + 1}`}</div>
+                              <div className="segment-content">{item.content}</div>
+                            </div>
+                          ))}
+                        </div>
+                      ) : (
+                        <div className="sn-modal-skeleton">{chunkPreviewBusy ? "正在生成分片预览..." : "暂无分片预览"}</div>
+                      )}
+                    </div>
+                  </section>
+                </div>
+              </Modal>
+            )}
+
+            {directoryModal?.kind === "confirmPublishDoc" && (
+              <Modal title="发布知识" onClose={() => setDirectoryModal(null)}>
+                <p>将发布知识「{directoryModal.doc?.fileName || directoryModal.doc?.documentId}」。</p>
+                {directoryModalTip && (
+                  <div className={`inline-alert ${directoryModalTip.type} modal-inline-alert`} role="alert">
+                    {directoryModalTip.text}
+                  </div>
+                )}
+                <div className="sn-modal-footer">
+                  <button
+                    onClick={() => {
+                      const dir = directoryModal.directory;
+                      const docId = directoryModal.doc?.documentId || "";
+                      setDirectoryModal(null);
+                      void publishDirectoryDoc(dir, docId);
+                    }}
+                    disabled={directoryBusy || !directoryModal.doc?.documentId}
+                  >
+                    提交发布
+                  </button>
+                  <button className="secondary" onClick={() => setDirectoryModal(null)} disabled={directoryBusy}>取消</button>
+                </div>
+              </Modal>
             )}
           </div>
         )}
 
-        {section === "hotwords" && (
+        {sysSection === "hotwords" && (
           <div className="column">
             <h2>热词搜索</h2>
             {hotwords.map((w) => <div key={w.keyword} className="list-card"><strong>{w.keyword}</strong><span>热度: {w.score}</span></div>)}
           </div>
         )}
 
-        {section === "config" && (
+        {sysSection === "config" && (
           <div className="column">
             <h2>检索策略配置</h2>
             <div className="param-group">
@@ -309,7 +1370,7 @@ function AdminView() {
           </div>
         )}
 
-        {section === "advisor" && (
+        {sysSection === "advisor" && (
           <div className="column">
             <div className="section-header"><div><h2>人工顾问工作台</h2><p>待接入、处理中、已归档状态流转。</p></div><button onClick={createTicket}>新增工单</button></div>
             <table className="data-table"><thead><tr><th>工单号</th><th>会话</th><th>问题</th><th>状态</th><th>顾问</th><th>操作</th></tr></thead><tbody>
@@ -318,7 +1379,7 @@ function AdminView() {
           </div>
         )}
 
-        {section === "publish" && (
+        {sysSection === "publish" && (
           <div className="column">
             <h2>发布任务</h2>
             {publishTasks.map((task) => <div key={task.taskId} className="list-card"><strong>{task.documentName}</strong><span>{task.status}</span><p>任务号: {task.taskId} / 版本: {task.version}</p></div>)}
@@ -522,6 +1583,20 @@ function ExpenseView() {
           <div className="list-card"><strong>报账单号</strong><span>#EXP-20260423-0019</span></div>
           <div className="list-card"><strong>说明</strong><span>当前页面用于演示状态机步骤推进，暂不对接后端。</span></div>
         </div>
+      </div>
+    </div>
+  );
+}
+
+function Modal({ title, onClose, children, wide = false, zIndex }) {
+  return (
+    <div className="sn-modal-backdrop" onMouseDown={onClose} style={zIndex ? { zIndex } : undefined}>
+      <div className={`sn-modal-dialog${wide ? " wide" : ""}`} onMouseDown={(e) => e.stopPropagation()}>
+        <div className="sn-modal-header">
+          <div className="sn-modal-title">{title}</div>
+          <button className="sn-modal-close" onClick={onClose} aria-label="Close">×</button>
+        </div>
+        <div className="sn-modal-body">{children}</div>
       </div>
     </div>
   );

@@ -2,9 +2,7 @@ package org.sn.platform.chat.gateway.core;
 
 import java.time.Instant;
 import java.util.List;
-import java.util.Map;
 import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
 import org.sn.platform.chat.gateway.internal.agent.AiAgentClient;
 import org.sn.platform.chat.gateway.internal.agent.AgentActionType;
 import org.sn.platform.chat.gateway.internal.agent.AgentExecuteRequest;
@@ -31,13 +29,6 @@ public class ChatOrchestrator {
     private final SystemServerClient systemServerClient;
     private final ConversationLogService conversationLogService;
 
-    /**
-     * MVP 阶段：用内存保存会话状态。
-     * <p>
-     * 正式版建议迁移到 Redis/MySQL（文档里也提到会话缓存、幂等控制等），否则服务重启会丢状态。
-     */
-    private final Map<String, ChatSession> sessions = new ConcurrentHashMap<>();
-
     public ChatOrchestrator(AiAgentClient aiAgentClient, SystemServerClient systemServerClient, ConversationLogService conversationLogService) {
         this.aiAgentClient = aiAgentClient;
         this.systemServerClient = systemServerClient;
@@ -47,7 +38,6 @@ public class ChatOrchestrator {
     public ChatSendResponse handle(ChatSendRequest request) {
         // sessionId 为空就生成一个，保证后续 WS/SSE/REST 都能用同一个会话标识串起来。
         String sessionId = normalizeSessionId(request.sessionId());
-        sessions.putIfAbsent(sessionId, new ChatSession(sessionId, Instant.now(), ChatSessionStatus.ACTIVE));
         // 会话落库（MVP：先持久化 session 元信息与状态）
         conversationLogService.ensureSession(sessionId, request.userId(), request.knowledgeBaseId(), ChatSessionStatus.ACTIVE);
 
@@ -80,7 +70,6 @@ public class ChatOrchestrator {
         boolean needCreateTicket = exec.actions() != null && exec.actions().stream()
                 .anyMatch(a -> a != null && a.type() == AgentActionType.CREATE_HUMAN_TICKET);
         if (needCreateTicket) {
-            sessions.put(sessionId, new ChatSession(sessionId, Instant.now(), ChatSessionStatus.WAITING_HUMAN));
             conversationLogService.updateStatus(sessionId, ChatSessionStatus.WAITING_HUMAN);
             var ticket = systemServerClient.createHumanTicket(new CreateHumanTicketRequest(
                     sessionId,
@@ -105,19 +94,16 @@ public class ChatOrchestrator {
     }
 
     public ChatSessionStatus getStatus(String sessionId) {
-        ChatSession session = sessions.get(sessionId);
-        return session == null ? ChatSessionStatus.ACTIVE : session.status();
+        return conversationLogService.getStatus(sessionId);
     }
 
     public void markInHuman(String sessionId) {
         // 顾问接入后，把会话状态切为 IN_HUMAN，后续用户消息默认走“桥接转发”，不再走 Agent。
-        sessions.put(sessionId, new ChatSession(sessionId, Instant.now(), ChatSessionStatus.IN_HUMAN));
         conversationLogService.updateStatus(sessionId, ChatSessionStatus.IN_HUMAN);
     }
 
     public void markActive(String sessionId) {
         // 结单后把会话恢复为 ACTIVE（MVP 策略：后续用户继续提问则重新走 Agent）。
-        sessions.put(sessionId, new ChatSession(sessionId, Instant.now(), ChatSessionStatus.ACTIVE));
         conversationLogService.updateStatus(sessionId, ChatSessionStatus.ACTIVE);
     }
 
@@ -130,8 +116,5 @@ public class ChatOrchestrator {
             return "S-" + UUID.randomUUID();
         }
         return sessionId.trim();
-    }
-
-    private record ChatSession(String sessionId, Instant createdAt, ChatSessionStatus status) {
     }
 }
