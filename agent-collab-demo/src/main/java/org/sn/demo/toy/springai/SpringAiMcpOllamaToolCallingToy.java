@@ -51,7 +51,7 @@ import reactor.core.publisher.Flux;
 public final class SpringAiMcpOllamaToolCallingToy {
 
     private static final boolean VERBOSE = true;
-    private static final String DEFAULT_OLLAMA_BASE_URL = "http://127.0.0.1:11434/v1";
+    private static final String DEFAULT_OLLAMA_BASE_URL = "http://192.168.0.104:11434/v1";
     private static final String DEFAULT_OLLAMA_MODEL = "gpt-oss:20b-32k";
     private static final ObjectMapper MAPPER = new ObjectMapper();
 

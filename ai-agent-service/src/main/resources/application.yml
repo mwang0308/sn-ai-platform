@@ -1,6 +1,12 @@
 spring:
   application:
     name: ai-agent-service
+  autoconfigure:
+    exclude:
+      - org.springframework.ai.model.openai.autoconfigure.OpenAiAudioSpeechAutoConfiguration
+      - org.springframework.ai.model.openai.autoconfigure.OpenAiAudioTranscriptionAutoConfiguration
+      - org.springframework.ai.model.openai.autoconfigure.OpenAiImageAutoConfiguration
+      - org.springframework.ai.model.openai.autoconfigure.OpenAiModerationAutoConfiguration
   datasource:
     url: ${SN_AGENT_DB_URL:jdbc:h2:mem:sn_agent;MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_UPPER=false}
     username: ${SN_AGENT_DB_USER:sa}
@@ -9,26 +15,47 @@ spring:
   jpa:
     hibernate:
       ddl-auto: validate
+    properties:
+      hibernate:
+        globally_quoted_identifiers: true
     open-in-view: false
   flyway:
     enabled: true
+  ai:
+    retry:
+      max-attempts: 1
 
   # Spring AI 统一开关：同时引入了 Ollama 与 OpenAI（用于百炼兼容模式），
   # 通过 spring.ai.model.* 选择“当前实际使用的模型提供方”，避免出现多个模型 Bean 冲突。
-  ai:
     model:
       # 语义意图识别使用 embedding；MVP 默认走本地 Ollama。
       embedding: ollama
-      # 当前服务暂不依赖 chat 大模型（RAG 生成后续再接），先禁用，避免需要 key 才能启动。
-      chat: none
+      # ReAct Agent 已接入 Ollama ChatModel，因此 chat 也启用 ollama。
+      chat: ollama
 
-    # 本地 Ollama（默认启用）：用于嵌入/语义分类
+    # 本地 Ollama（默认启用）：用于嵌入/语义分类 + ReAct Agent 对话
     ollama:
-      base-url: ${OLLAMA_BASE_URL:http://localhost:11434}
+      base-url: ${OLLAMA_BASE_URL:http://192.168.0.104:11434}
+      chat:
+        options:
+          model: ${OLLAMA_CHAT_MODEL:gpt-oss:20b-32k}
+          temperature: ${OLLAMA_CHAT_TEMPERATURE:0.2}
       embedding:
         options:
           # 推荐：bge-m3（中英多语效果好）；你需要先执行 `ollama pull bge-m3`
           model: ${OLLAMA_EMBED_MODEL:bge-m3}
+    mcp:
+      client:
+        enabled: true
+        type: SYNC
+        name: ai-agent-service-mcp-client
+        version: 1.0.0
+        sse:
+          connections:
+            shared-server:
+              url: ${SN_MCP_SERVER_URL:http://127.0.0.1:7775}
+              sse-endpoint: /sse
+              message-endpoint: /mcp/messages
 
     # 阿里云百炼（OpenAI 兼容模式）预留：当你把 spring.ai.model.embedding 切到 openai 时生效
     # 说明：百炼兼容 OpenAI v1 接口，通常 base-url 类似：
@@ -63,6 +90,9 @@ sn:
   agent:
     loop:
       max-steps: ${SN_AGENT_LOOP_MAX_STEPS:8}
+    react:
+      max-steps: ${SN_REACT_AGENT_MAX_STEPS:6}
+      llm-timeout-seconds: ${SN_REACT_AGENT_LLM_TIMEOUT_SECONDS:20}
     router:
       llm:
         # LLM 意图分类默认关闭；需要时打开并提供 base-url/api-key/model

@@ -32,7 +32,7 @@ import org.springframework.context.ConfigurableApplicationContext;
 public final class SpringAiFunctionCallingToy {
 
     private static final String DEFAULT_DASHSCOPE_MODEL = "qwen-plus";
-    private static final String DEFAULT_OLLAMA_BASE_URL = "http://localhost:11434/v1";
+    private static final String DEFAULT_OLLAMA_BASE_URL = "http://192.168.0.104:11434/v1";
     private static final String DEFAULT_OLLAMA_MODEL = "gpt-oss:20b-32k";
     private static final String DEFAULT_DASHSCOPE_COMPAT_BASE_URL = "https://dashscope.aliyuncs.com/compatible-mode/v1";
 

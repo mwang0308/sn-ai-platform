@@ -30,7 +30,7 @@ import java.util.Set;
  */
 public final class LangChain4jOllamaReactToy {
 
-    private static final String DEFAULT_BASE_URL = "http://localhost:11434/v1";
+    private static final String DEFAULT_BASE_URL = "http://192.168.0.104:11434/v1";
     private static final String DEFAULT_MODEL = "gpt-oss:20b-32k";
     private static final boolean VERBOSE = true;
 

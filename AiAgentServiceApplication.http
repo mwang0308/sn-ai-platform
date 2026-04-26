@@ -1,0 +1,16 @@
+### ReAct Agent Execute
+POST http://localhost:7773/internal/react-agent/execute
+Content-Type: application/json
+
+{
+  "question": "请先调用 now 获取当前时间，再调用 add 计算 7+35，最后总结结果。",
+  "sessionId": "s-react-demo",
+  "userId": "u-demo",
+  "traceId": "t-react-demo",
+  "maxSteps": 4
+}
+
+### 响应字段说明
+# finalAnswer: 仅模型成功给出最终答案时有值
+# errorMessage: 仅执行失败时有值
+
