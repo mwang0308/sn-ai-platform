@@ -1,5 +1,6 @@
 package org.sn.platform.ai.internal.mq;
 
+import java.util.List;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.sn.platform.ai.internal.dto.index.IndexChunkDto;
@@ -31,8 +32,21 @@ public class KbPublishIndexConsumer {
                         message.documentId(),
                         message.documentName(),
                         message.publishVersion(),
+                        message.chunkRuleType(),
+                        message.chunkConfig(),
+                        message.segments() == null ? List.of() : message.segments().stream()
+                                .map(segment -> segment.content())
+                                .toList(),
                         message.chunks().stream()
-                                .map(chunk -> new IndexChunkDto(chunk.chunkId(), chunk.chunkText(), chunk.pageNo()))
+                                .map(chunk -> new IndexChunkDto(
+                                        chunk.chunkId(),
+                                        chunk.chunkText(),
+                                        chunk.pageNo(),
+                                        chunk.chunkRole(),
+                                        chunk.parentChunkId(),
+                                        chunk.chunkOrder(),
+                                        null
+                                ))
                                 .toList()
                 )
         );

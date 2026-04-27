@@ -18,6 +18,10 @@ import org.apache.tika.metadata.TikaCoreProperties;
 import org.apache.tika.parser.AutoDetectParser;
 import org.apache.tika.parser.ParseContext;
 import org.apache.tika.sax.BodyContentHandler;
+import org.sn.platform.common.kb.FrontIndexChunk;
+import org.sn.platform.common.kb.FrontIndexChunkBuilders;
+import org.sn.platform.common.kb.FrontIndexRuleType;
+import org.sn.platform.common.mq.KbDocumentSegmentMessage;
 import org.sn.platform.common.mq.KbIndexChunkMessage;
 import org.sn.platform.common.mq.KbPublishIndexMessage;
 import org.sn.platform.common.mq.KbPublishMqConstants;
@@ -65,9 +69,12 @@ import org.sn.platform.system.kb.persistence.KbRetrievalStrategyEntity;
 import org.sn.platform.system.kb.persistence.KbRetrievalStrategyRepository;
 import org.sn.platform.system.kb.service.KnowledgeAdminService;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Primary;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.client.RestClient;
+import org.springframework.web.client.RestClientException;
 import org.springframework.web.multipart.MultipartFile;
 import org.xml.sax.SAXException;
 
@@ -87,6 +94,7 @@ public class JpaKnowledgeAdminService implements KnowledgeAdminService {
     private final HotwordDailyStatRepository hotwordDailyStatRepo;
     private final ObjectMapper objectMapper;
     private final RabbitTemplate rabbitTemplate;
+    private final RestClient agentIndexRestClient;
 
     public JpaKnowledgeAdminService(
             KbDirectoryRepository directoryRepo,
@@ -100,7 +108,8 @@ public class JpaKnowledgeAdminService implements KnowledgeAdminService {
             HotwordRecordRepository hotwordRecordRepo,
             HotwordDailyStatRepository hotwordDailyStatRepo,
             ObjectMapper objectMapper,
-            RabbitTemplate rabbitTemplate
+            RabbitTemplate rabbitTemplate,
+            @Value("${sn.ai-agent.index-base-url:http://127.0.0.1:7773}") String aiAgentIndexBaseUrl
     ) {
         this.directoryRepo = directoryRepo;
         this.documentRepo = documentRepo;
@@ -114,6 +123,9 @@ public class JpaKnowledgeAdminService implements KnowledgeAdminService {
         this.hotwordDailyStatRepo = hotwordDailyStatRepo;
         this.objectMapper = objectMapper;
         this.rabbitTemplate = rabbitTemplate;
+        this.agentIndexRestClient = RestClient.builder()
+                .baseUrl(aiAgentIndexBaseUrl)
+                .build();
     }
 
     @Override
@@ -428,11 +440,11 @@ public class JpaKnowledgeAdminService implements KnowledgeAdminService {
         String docId = documentId.trim();
         documentRepo.findById(docId)
                 .orElseThrow(() -> new IllegalArgumentException("Document not found: " + documentId));
-        List<KbChunkEntity> chunks = chunkRepo.findTop50ByDocumentIdAndDeletedFalseOrderByCreatedAtAsc(docId);
+        List<KbChunkEntity> chunks = chunkRepo.findTop50ByDocumentIdAndDeletedFalseOrderByChunkOrderAscCreatedAtAsc(docId);
         List<PreviewBlockDto> out = new ArrayList<>();
         int i = 1;
         for (KbChunkEntity c : chunks) {
-            out.add(new PreviewBlockDto("分片 " + i, c.getChunkText() == null ? "" : c.getChunkText()));
+            out.add(new PreviewBlockDto(previewTitle(c.getChunkRuleType(), c.getChunkRole(), i), c.getChunkText() == null ? "" : c.getChunkText()));
             i++;
         }
         return out;
@@ -470,6 +482,8 @@ public class JpaKnowledgeAdminService implements KnowledgeAdminService {
         documentRepo.findById(docId)
                 .orElseThrow(() -> new IllegalArgumentException("Document not found: " + documentId));
 
+        deleteVectorIndexByDocumentId(docId);
+
         // Hard delete: file/blob + segments + chunks + doc row.
         segmentRepo.deleteByDocumentId(docId);
         chunkRepo.deleteByDocumentId(docId);
@@ -477,6 +491,18 @@ public class JpaKnowledgeAdminService implements KnowledgeAdminService {
         // document files are stored by auto-increment id; delete all by iterating the latest first is ok for MVP.
         documentFileRepo.findTop1ByDocumentIdOrderByIdDesc(docId).ifPresent(documentFileRepo::delete);
         documentRepo.deleteById(docId);
+    }
+
+    private void deleteVectorIndexByDocumentId(String documentId) {
+        try {
+            agentIndexRestClient.post()
+                    .uri("/internal/index/delete-document")
+                    .body(Map.of("documentId", documentId))
+                    .retrieve()
+                    .toBodilessEntity();
+        } catch (RestClientException ex) {
+            throw new IllegalStateException("Failed to delete vector index for document: " + documentId, ex);
+        }
     }
 
     @Override
@@ -504,11 +530,12 @@ public class JpaKnowledgeAdminService implements KnowledgeAdminService {
         }
 
         Map<String, Integer> config = request.config() == null ? Map.of() : request.config();
-        List<String> chunks = buildChunks(request.ruleType(), config, text);
+        List<FrontIndexChunk> chunks = buildFrontIndexPreviewChunks(request.ruleType(), config, List.of(text));
         List<PreviewBlockDto> previews = new ArrayList<>();
         int limit = Math.min(9, chunks.size());
         for (int i = 0; i < limit; i++) {
-            previews.add(new PreviewBlockDto("chunk-" + (i + 1), chunks.get(i)));
+            FrontIndexChunk chunk = chunks.get(i);
+            previews.add(new PreviewBlockDto(previewTitle(request.ruleType() == null ? null : request.ruleType().name(), chunk.chunkRole(), i + 1), chunk.text()));
         }
         if (chunks.size() > limit) {
             previews.add(new PreviewBlockDto("...", "还有 " + (chunks.size() - limit) + " 个分片未展示（已按规则生成，预览仅截取前 " + limit + " 个）"));
@@ -607,8 +634,17 @@ public class JpaKnowledgeAdminService implements KnowledgeAdminService {
         task.setCreatedAt(Instant.now());
         publishTaskRepo.save(task);
 
-        List<KbIndexChunkMessage> chunkMessages = chunkRepo.findByDocumentIdAndDeletedFalseOrderByCreatedAtAsc(request.documentId()).stream()
-                .map(chunk -> new KbIndexChunkMessage(chunk.getId(), chunk.getChunkText(), chunk.getPageNo()))
+        List<KbIndexChunkMessage> chunkMessages = chunkRepo.findByDocumentIdAndDeletedFalseOrderByChunkOrderAscCreatedAtAsc(request.documentId()).stream()
+                .map(chunk -> new KbIndexChunkMessage(
+                        chunk.getId(),
+                        chunk.getChunkText(),
+                        chunk.getPageNo(),
+                        chunk.getChunkRole(),
+                        chunk.getParentChunkId(),
+                        chunk.getChunkOrder()))
+                .toList();
+        List<KbDocumentSegmentMessage> segmentMessages = segmentRepo.findByDocumentIdAndDeletedFalseOrderBySegNoAsc(request.documentId()).stream()
+                .map(segment -> new KbDocumentSegmentMessage(segment.getSegNo(), segment.getContent()))
                 .toList();
         rabbitTemplate.convertAndSend(
                 KbPublishMqConstants.EXCHANGE,
@@ -619,6 +655,9 @@ public class JpaKnowledgeAdminService implements KnowledgeAdminService {
                         request.documentId(),
                         doc.getSourceName(),
                         version,
+                        request.ruleType().name(),
+                        request.config() == null ? Map.of() : request.config(),
+                        segmentMessages,
                         chunkMessages
                 )
         );
@@ -644,9 +683,7 @@ public class JpaKnowledgeAdminService implements KnowledgeAdminService {
                 e.getSourceName(),
                 e.getStatus(),
                 rule.ruleType(),
-                rule.tokenSize(),
-                rule.tokenOverlap(),
-                rule.minChunk(),
+                rule.config(),
                 e.getCreatedAt(),
                 e.getUpdatedAt()
         );
@@ -683,12 +720,10 @@ public class JpaKnowledgeAdminService implements KnowledgeAdminService {
                     Map<String, Integer> config = parseIntMap(rule.getConfigJson());
                     return new ChunkRuleSnapshot(
                             rule.getRuleType(),
-                            nvl(config.get("tokenSize")),
-                            nvl(config.get("tokenOverlap")),
-                            nvl(config.get("minChunk"))
+                            config
                     );
                 })
-                .orElseGet(() -> new ChunkRuleSnapshot(null, 0, 0, 0));
+                .orElseGet(() -> new ChunkRuleSnapshot(null, Map.of()));
     }
 
     private void persistChunkRule(String documentId, ChunkRuleType ruleType, Map<String, Integer> config) {
@@ -837,9 +872,7 @@ public class JpaKnowledgeAdminService implements KnowledgeAdminService {
 
     private record ChunkRuleSnapshot(
             String ruleType,
-            Integer tokenSize,
-            Integer tokenOverlap,
-            Integer minChunk
+            Map<String, Integer> config
     ) {
     }
 
@@ -948,26 +981,66 @@ public class JpaKnowledgeAdminService implements KnowledgeAdminService {
             return;
         }
 
-        List<String> chunks = buildChunks(ruleType, config == null ? Map.of() : config, text);
+        List<FrontIndexChunk> chunks = buildFrontIndexSourceChunks(ruleType, config, List.of(text));
         chunkRepo.deleteByDocumentId(documentId);
 
         Instant now = Instant.now();
-        for (String chunkText : chunks) {
+        Map<String, String> parentRefToId = new java.util.HashMap<>();
+        for (FrontIndexChunk chunk : chunks) {
+            String chunkText = chunk.text();
             if (chunkText == null || chunkText.isBlank()) {
                 continue;
             }
             KbChunkEntity c = new KbChunkEntity();
-            c.setId("chunk-" + UUID.randomUUID().toString().substring(0, 8));
+            String chunkId = "chunk-" + UUID.randomUUID().toString().substring(0, 8);
+            c.setId(chunkId);
             c.setDocumentId(documentId);
             c.setDirectoryId(directoryId);
             c.setChunkText(chunkText);
             c.setPageNo(null);
             c.setChunkRuleType(ruleType == null ? null : ruleType.name());
+            c.setChunkRole(chunk.chunkRole());
+            c.setChunkOrder(chunk.orderNo());
+            if ("parent".equalsIgnoreCase(chunk.chunkRole()) && chunk.parentRef() != null && !chunk.parentRef().isBlank()) {
+                parentRefToId.put(chunk.parentRef(), chunkId);
+            }
+            if ("child".equalsIgnoreCase(chunk.chunkRole()) && chunk.parentRef() != null) {
+                c.setParentChunkId(parentRefToId.get(chunk.parentRef()));
+            }
             c.setCreatedAt(now);
             c.setUpdatedAt(now);
             c.setDeleted(false);
             chunkRepo.save(c);
         }
+    }
+
+    private static List<FrontIndexChunk> buildFrontIndexSourceChunks(ChunkRuleType ruleType, Map<String, Integer> config, List<String> segments) {
+        FrontIndexRuleType actualType = ruleType == null ? FrontIndexRuleType.SUMMARY : FrontIndexRuleType.valueOf(ruleType.name());
+        return FrontIndexChunkBuilders.buildSourceChunks(actualType, segments, config == null ? Map.of() : config);
+    }
+
+    private static List<FrontIndexChunk> buildFrontIndexPreviewChunks(ChunkRuleType ruleType, Map<String, Integer> config, List<String> segments) {
+        FrontIndexRuleType actualType = ruleType == null ? FrontIndexRuleType.SUMMARY : FrontIndexRuleType.valueOf(ruleType.name());
+        return FrontIndexChunkBuilders.buildPreviewChunks(actualType, segments, config == null ? Map.of() : config);
+    }
+
+    private static String previewTitle(String ruleType, String role, int orderNo) {
+        if ("parent".equalsIgnoreCase(role)) {
+            return "父片 " + orderNo;
+        }
+        if ("child".equalsIgnoreCase(role)) {
+            return "子片 " + orderNo;
+        }
+        if ("summary".equalsIgnoreCase(role) || "SUMMARY".equalsIgnoreCase(ruleType)) {
+            return "摘要索引 " + orderNo;
+        }
+        if ("hypothetical-question".equalsIgnoreCase(role) || "HYPOTHETICAL_QUESTION".equalsIgnoreCase(ruleType)) {
+            return "假设问题索引 " + orderNo;
+        }
+        if ("metadata".equalsIgnoreCase(role) || "METADATA".equalsIgnoreCase(ruleType)) {
+            return "元数据索引 " + orderNo;
+        }
+        return "源块 " + orderNo;
     }
 
     private static List<String> buildSegmentBlocks(String fileName, String contentType, byte[] content) {
@@ -1117,186 +1190,4 @@ public class JpaKnowledgeAdminService implements KnowledgeAdminService {
         return normalized.isBlank() ? null : normalized;
     }
 
-    private static List<String> buildChunks(ChunkRuleType ruleType, Map<String, Integer> config, String text) {
-        String normalized = text == null ? "" : text.replace("\r\n", "\n").trim();
-        if (normalized.isBlank()) {
-            return List.of();
-        }
-        int tokenSize = Math.max(50, nvl(config.get("tokenSize")));
-        int overlap = Math.max(0, nvl(config.get("tokenOverlap")));
-        int minChunk = Math.max(1, nvl(config.get("minChunk")));
-
-        ChunkRuleType rt = ruleType == null ? ChunkRuleType.TOKEN : ruleType;
-        return switch (rt) {
-            case PARAGRAPH -> chunkByParagraph(normalized, tokenSize, minChunk);
-            case SENTENCE -> chunkBySentence(normalized, tokenSize, minChunk);
-            case HEADING -> chunkByHeading(normalized, tokenSize, minChunk);
-            case RECURSIVE -> chunkByRecursive(normalized, tokenSize, minChunk);
-            case PARENT_CHILD -> chunkByParentChild(normalized, tokenSize, minChunk);
-            case TOKEN -> chunkByToken(normalized, tokenSize, overlap, minChunk);
-        };
-    }
-
-    private static List<String> chunkByToken(String text, int tokenSize, int overlap, int minChunk) {
-        List<String> tokens = tokenize(text);
-        if (tokens.isEmpty()) {
-            return List.of();
-        }
-        int step = Math.max(1, tokenSize - overlap);
-        List<String> out = new ArrayList<>();
-        for (int start = 0; start < tokens.size(); start += step) {
-            int end = Math.min(tokens.size(), start + tokenSize);
-            if (end - start < minChunk) {
-                break;
-            }
-            out.add(String.join("", tokens.subList(start, end)));
-        }
-        return out;
-    }
-
-    private static List<String> tokenize(String text) {
-        List<String> out = new ArrayList<>();
-        if (text == null || text.isBlank()) {
-            return out;
-        }
-        int i = 0;
-        while (i < text.length()) {
-            int cp = text.codePointAt(i);
-            int len = Character.charCount(cp);
-            if (Character.isWhitespace(cp)) {
-                i += len;
-                continue;
-            }
-            // Han char: one token
-            if (Character.UnicodeScript.of(cp) == Character.UnicodeScript.HAN) {
-                out.add(new String(Character.toChars(cp)));
-                i += len;
-                continue;
-            }
-            // Alnum run: one token
-            if (Character.isLetterOrDigit(cp)) {
-                int j = i + len;
-                while (j < text.length()) {
-                    int cp2 = text.codePointAt(j);
-                    if (!Character.isLetterOrDigit(cp2)) {
-                        break;
-                    }
-                    j += Character.charCount(cp2);
-                }
-                out.add(text.substring(i, j));
-                i = j;
-                continue;
-            }
-            // Other symbol as its own token
-            out.add(new String(Character.toChars(cp)));
-            i += len;
-        }
-        return out;
-    }
-
-    private static List<String> chunkByParagraph(String text, int tokenSize, int minChunk) {
-        String[] parts = text.split("\n\\s*\n");
-        List<String> out = new ArrayList<>();
-        for (String p : parts) {
-            String s = p.trim();
-            if (s.isBlank()) {
-                continue;
-            }
-            if (tokenize(s).size() <= tokenSize) {
-                out.add(s);
-            } else {
-                out.addAll(chunkByToken(s, tokenSize, Math.max(0, tokenSize / 5), minChunk));
-            }
-        }
-        return out;
-    }
-
-    private static List<String> chunkBySentence(String text, int tokenSize, int minChunk) {
-        String[] parts = text.split("(?<=[。！？!?])\\s+|\\n+");
-        List<String> out = new ArrayList<>();
-        StringBuilder buf = new StringBuilder();
-        for (String p : parts) {
-            String s = p.trim();
-            if (s.isBlank()) {
-                continue;
-            }
-            if (buf.length() == 0) {
-                buf.append(s);
-            } else {
-                buf.append(" ").append(s);
-            }
-            if (tokenize(buf.toString()).size() >= tokenSize) {
-                out.add(buf.toString().trim());
-                buf.setLength(0);
-            }
-        }
-        if (buf.length() > 0) {
-            out.add(buf.toString().trim());
-        }
-        // ensure minChunk (token count) by splitting too-short lines away
-        return out.stream().filter(x -> tokenize(x).size() >= minChunk).toList();
-    }
-
-    private static List<String> chunkByHeading(String text, int tokenSize, int minChunk) {
-        String[] lines = text.split("\n");
-        List<String> blocks = new ArrayList<>();
-        StringBuilder buf = new StringBuilder();
-        for (String line : lines) {
-            String s = line.trim();
-            boolean isHeading = s.startsWith("#")
-                    || s.matches("^第[一二三四五六七八九十0-9]+[章节篇].*");
-            if (isHeading && buf.length() > 0) {
-                blocks.add(buf.toString().trim());
-                buf.setLength(0);
-            }
-            if (!s.isBlank()) {
-                buf.append(s).append("\n");
-            }
-        }
-        if (buf.length() > 0) {
-            blocks.add(buf.toString().trim());
-        }
-        List<String> out = new ArrayList<>();
-        for (String b : blocks) {
-            if (tokenize(b).size() <= tokenSize) {
-                out.add(b);
-            } else {
-                out.addAll(chunkByParagraph(b, tokenSize, minChunk));
-            }
-        }
-        return out;
-    }
-
-    private static List<String> chunkByRecursive(String text, int tokenSize, int minChunk) {
-        List<String> byHeading = chunkByHeading(text, tokenSize, minChunk);
-        if (!byHeading.isEmpty()) {
-            return byHeading;
-        }
-        List<String> byParagraph = chunkByParagraph(text, tokenSize, minChunk);
-        if (!byParagraph.isEmpty()) {
-            return byParagraph;
-        }
-        return chunkByToken(text, tokenSize, Math.max(0, tokenSize / 5), minChunk);
-    }
-
-    private static List<String> chunkByParentChild(String text, int tokenSize, int minChunk) {
-        // Preview-level parent/child: use paragraphs as parents; token-chunk each parent as children.
-        String[] parents = text.split("\n\\s*\n");
-        List<String> out = new ArrayList<>();
-        int parentNo = 1;
-        for (String p : parents) {
-            String parent = p.trim();
-            if (parent.isBlank()) {
-                continue;
-            }
-            List<String> children = tokenize(parent).size() <= tokenSize
-                    ? List.of(parent)
-                    : chunkByToken(parent, tokenSize, Math.max(0, tokenSize / 6), minChunk);
-            for (int i = 0; i < children.size(); i++) {
-                out.add("[P" + parentNo + "]-C" + (i + 1) + ": " + children.get(i));
-            }
-            parentNo++;
-        }
-        return out;
-    }
 }

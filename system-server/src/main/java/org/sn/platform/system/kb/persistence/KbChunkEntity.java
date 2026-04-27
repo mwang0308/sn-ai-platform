@@ -29,6 +29,15 @@ public class KbChunkEntity {
     @Column(name = "chunk_rule_type", length = 32)
     private String chunkRuleType;
 
+    @Column(name = "chunk_role", length = 32)
+    private String chunkRole;
+
+    @Column(name = "parent_chunk_id", length = 64)
+    private String parentChunkId;
+
+    @Column(name = "chunk_order")
+    private Integer chunkOrder;
+
     @Column(name = "created_at", nullable = false)
     private Instant createdAt;
 
@@ -86,6 +95,30 @@ public class KbChunkEntity {
         this.chunkRuleType = chunkRuleType;
     }
 
+    public String getChunkRole() {
+        return chunkRole;
+    }
+
+    public void setChunkRole(String chunkRole) {
+        this.chunkRole = chunkRole;
+    }
+
+    public String getParentChunkId() {
+        return parentChunkId;
+    }
+
+    public void setParentChunkId(String parentChunkId) {
+        this.parentChunkId = parentChunkId;
+    }
+
+    public Integer getChunkOrder() {
+        return chunkOrder;
+    }
+
+    public void setChunkOrder(Integer chunkOrder) {
+        this.chunkOrder = chunkOrder;
+    }
+
     public Instant getCreatedAt() {
         return createdAt;
     }
@@ -110,4 +143,3 @@ public class KbChunkEntity {
         this.deleted = deleted;
     }
 }
-

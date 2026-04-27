@@ -1,6 +1,7 @@
 package org.sn.platform.system.kb.dto;
 
 import java.time.Instant;
+import java.util.Map;
 
 public record DocumentDto(
         String documentId,
@@ -8,9 +9,7 @@ public record DocumentDto(
         String fileName,
         String status,
         String chunkRuleType,
-        Integer chunkTokenSize,
-        Integer chunkTokenOverlap,
-        Integer chunkMinChunk,
+        Map<String, Integer> chunkConfig,
         Instant createdAt,
         Instant updatedAt
 ) {

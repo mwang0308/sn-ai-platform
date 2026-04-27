@@ -445,6 +445,14 @@ select {
   gap: 8px;
 }
 
+.chunk-form-note {
+  grid-column: 1 / -1;
+  padding: 14px 16px;
+  border-radius: 16px;
+  background: rgba(15, 23, 42, 0.04);
+  border: 1px solid rgba(15, 23, 42, 0.08);
+}
+
 .chunk-form-item label {
   font-size: 13px;
   font-weight: 700;

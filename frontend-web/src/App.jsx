@@ -37,6 +37,54 @@ const emptyStrategy = {
   tags: ""
 };
 
+const chunkStrategyOptions = [
+  { value: "SUMMARY", label: "摘要索引", desc: "向量库存摘要，原文块单独保存，通过 source chunk 回溯完整正文。" },
+  { value: "PARENT_CHILD", label: "父子索引", desc: "父块保留完整上下文，子块进入向量库做召回，命中后回填父块。" },
+  { value: "HYPOTHETICAL_QUESTION", label: "假设性问题索引", desc: "为每个源块生成多个问题向量，适合处理问法和原文表达不一致的场景。" },
+  { value: "METADATA", label: "元数据索引", desc: "先打标签再做语义检索，适合需要按时间、主题、作者等条件过滤的知识库。" }
+];
+
+const defaultChunkForm = {
+  ruleType: "SUMMARY",
+  sourceChunkSize: 1200,
+  sourceChunkOverlap: 160,
+  minChunkLength: 120,
+  parentChunkSize: 1600,
+  parentOverlap: 180,
+  childChunkSize: 480,
+  childOverlap: 60,
+  summarySentenceCount: 3,
+  hypotheticalQuestionCount: 3,
+  metadataKeywordCount: 4
+};
+
+const chunkFieldGroups = {
+  SUMMARY: [
+    { key: "sourceChunkSize", label: "源块长度", help: "摘要索引前先切原文块，控制单次摘要的上下文窗口。" },
+    { key: "sourceChunkOverlap", label: "源块重叠", help: "相邻原文块保留上下文，避免摘要跨段失真。" },
+    { key: "minChunkLength", label: "最小长度", help: "过滤掉过短原文块，减少无意义摘要入口。" },
+    { key: "summarySentenceCount", label: "摘要句数", help: "每个源块生成的摘要句数上限。" }
+  ],
+  PARENT_CHILD: [
+    { key: "parentChunkSize", label: "父块长度", help: "父块保留完整语境，命中子块后回填给 LLM。" },
+    { key: "parentOverlap", label: "父块重叠", help: "跨章节或跨条款时保留连续上下文。" },
+    { key: "childChunkSize", label: "子块长度", help: "子块进入向量库，建议明显小于父块。" },
+    { key: "childOverlap", label: "子块重叠", help: "避免子块切断条件、定义和列举项。" }
+  ],
+  HYPOTHETICAL_QUESTION: [
+    { key: "sourceChunkSize", label: "源块长度", help: "每个源块都会被用来生成问题，长度不要过大。" },
+    { key: "sourceChunkOverlap", label: "源块重叠", help: "保留相邻块上下文，减少问题生成断裂。" },
+    { key: "minChunkLength", label: "最小长度", help: "避免为标题碎片生成低质量问题。" },
+    { key: "hypotheticalQuestionCount", label: "问题数量", help: "每个源块生成多少个假设性问题向量。" }
+  ],
+  METADATA: [
+    { key: "sourceChunkSize", label: "源块长度", help: "元数据标注仍基于源块执行，控制标签颗粒度。" },
+    { key: "sourceChunkOverlap", label: "源块重叠", help: "保持标签提取的上下文完整性。" },
+    { key: "minChunkLength", label: "最小长度", help: "过滤过短片段，减少错误标签。" },
+    { key: "metadataKeywordCount", label: "关键词数量", help: "每个源块抽取的关键词上限，用于过滤和检索说明。" }
+  ]
+};
+
 function App() {
   const [activeView, setActiveView] = useState("admin");
   return (
@@ -85,7 +133,7 @@ function AdminView() {
   // modalPreviewInfo: { directoryId, directoryName, documentId, fileName, segments, fullSegments?, chunks, fullChunks?, chunkTotal? }
   const [segmentDetailModal, setSegmentDetailModal] = useState(null); // { title, content }
   const [chunkConfigModal, setChunkConfigModal] = useState(null); // { directoryId, directoryName, documentId, fileName }
-  const [chunkConfigForm, setChunkConfigForm] = useState({ ruleType: "TOKEN", tokenSize: 800, tokenOverlap: 200, minChunk: 100 });
+  const [chunkConfigForm, setChunkConfigForm] = useState(defaultChunkForm);
   const [chunkPreviewBusy, setChunkPreviewBusy] = useState(false);
   const [chunkPreviewList, setChunkPreviewList] = useState([]);
   const [chunkPreviewTotal, setChunkPreviewTotal] = useState(0);
@@ -103,12 +151,82 @@ function AdminView() {
     return s.slice(0, max) + "...";
   };
 
-  const normalizeChunkForm = (doc) => ({
-    ruleType: doc?.chunkRuleType || "TOKEN",
-    tokenSize: Number(doc?.chunkTokenSize) > 0 ? Number(doc.chunkTokenSize) : 800,
-    tokenOverlap: Number(doc?.chunkTokenOverlap) >= 0 ? Number(doc.chunkTokenOverlap) : 200,
-    minChunk: Number(doc?.chunkMinChunk) > 0 ? Number(doc.chunkMinChunk) : 100
-  });
+  const normalizeChunkForm = (doc) => {
+    const config = doc?.chunkConfig || {};
+    const legacyRuleMap = {
+      FIXED: "SUMMARY",
+      SENTENCE: "SUMMARY",
+      TOKEN: "SUMMARY",
+      PARAGRAPH: "SUMMARY",
+      RECURSIVE: "SUMMARY",
+      HEADING: "PARENT_CHILD"
+    };
+    const normalizedRuleType = legacyRuleMap[doc?.chunkRuleType] || doc?.chunkRuleType || "SUMMARY";
+    return {
+      ...defaultChunkForm,
+      ruleType: normalizedRuleType,
+      sourceChunkSize:
+        Number(config.sourceChunkSize) > 0
+          ? Number(config.sourceChunkSize)
+          : Number(config.summarySourceSize) > 0
+            ? Number(config.summarySourceSize)
+            : Number(config.chunkSize) > 0
+              ? Number(config.chunkSize)
+              : defaultChunkForm.sourceChunkSize,
+      sourceChunkOverlap:
+        Number(config.sourceChunkOverlap) >= 0
+          ? Number(config.sourceChunkOverlap)
+          : Number(config.summarySourceOverlap) >= 0
+            ? Number(config.summarySourceOverlap)
+            : Number(config.chunkOverlap) >= 0
+              ? Number(config.chunkOverlap)
+              : defaultChunkForm.sourceChunkOverlap,
+      minChunkLength: Number(config.minChunkLength) > 0 ? Number(config.minChunkLength) : defaultChunkForm.minChunkLength,
+      parentChunkSize: Number(config.parentChunkSize) > 0 ? Number(config.parentChunkSize) : defaultChunkForm.parentChunkSize,
+      parentOverlap: Number(config.parentOverlap) >= 0 ? Number(config.parentOverlap) : defaultChunkForm.parentOverlap,
+      childChunkSize: Number(config.childChunkSize) > 0 ? Number(config.childChunkSize) : defaultChunkForm.childChunkSize,
+      childOverlap: Number(config.childOverlap) >= 0 ? Number(config.childOverlap) : defaultChunkForm.childOverlap,
+      summarySentenceCount: Number(config.summarySentenceCount) > 0 ? Number(config.summarySentenceCount) : defaultChunkForm.summarySentenceCount,
+      hypotheticalQuestionCount:
+        Number(config.hypotheticalQuestionCount) > 0 ? Number(config.hypotheticalQuestionCount) : defaultChunkForm.hypotheticalQuestionCount,
+      metadataKeywordCount:
+        Number(config.metadataKeywordCount) > 0 ? Number(config.metadataKeywordCount) : defaultChunkForm.metadataKeywordCount
+    };
+  };
+
+  const buildChunkConfigPayload = (form) => {
+    switch (form.ruleType) {
+      case "SUMMARY":
+        return {
+          sourceChunkSize: Number(form.sourceChunkSize),
+          sourceChunkOverlap: Number(form.sourceChunkOverlap),
+          minChunkLength: Number(form.minChunkLength),
+          summarySentenceCount: Number(form.summarySentenceCount)
+        };
+      case "PARENT_CHILD":
+        return {
+          parentChunkSize: Number(form.parentChunkSize),
+          parentOverlap: Number(form.parentOverlap),
+          childChunkSize: Number(form.childChunkSize),
+          childOverlap: Number(form.childOverlap)
+        };
+      case "HYPOTHETICAL_QUESTION":
+        return {
+          sourceChunkSize: Number(form.sourceChunkSize),
+          sourceChunkOverlap: Number(form.sourceChunkOverlap),
+          minChunkLength: Number(form.minChunkLength),
+          hypotheticalQuestionCount: Number(form.hypotheticalQuestionCount)
+        };
+      case "METADATA":
+      default:
+        return {
+          sourceChunkSize: Number(form.sourceChunkSize),
+          sourceChunkOverlap: Number(form.sourceChunkOverlap),
+          minChunkLength: Number(form.minChunkLength),
+          metadataKeywordCount: Number(form.metadataKeywordCount)
+        };
+    }
+  };
 
   const loadAll = async () => {
     setDirectoryBusy(true);
@@ -511,14 +629,11 @@ function AdminView() {
 
   const loadChunkPreview = async (documentId, form) => {
     if (!documentId) return null;
+    const config = buildChunkConfigPayload(form);
     const payload = {
       documentId,
       ruleType: form.ruleType,
-      config: {
-        tokenSize: Number(form.tokenSize),
-        tokenOverlap: Number(form.tokenOverlap),
-        minChunk: Number(form.minChunk)
-      }
+      config
     };
     setChunkPreviewBusy(true);
     try {
@@ -544,7 +659,7 @@ function AdminView() {
   const startAssignChunks = async (directory) => {
     const docId = modalPreviewInfo?.documentId || (await commitCurrentUpload(directory));
     if (!docId) return;
-    let form = { ruleType: "TOKEN", tokenSize: 800, tokenOverlap: 200, minChunk: 100 };
+    let form = { ...defaultChunkForm };
     try {
       const res = await fetch(`${KB_API}/documents/${docId}`);
       if (res.ok) {
@@ -573,7 +688,20 @@ function AdminView() {
       void loadChunkPreview(chunkConfigModal.documentId, chunkConfigForm);
     }, 220);
     return () => clearTimeout(timer);
-  }, [chunkConfigModal?.documentId, chunkConfigForm.ruleType, chunkConfigForm.tokenSize, chunkConfigForm.tokenOverlap, chunkConfigForm.minChunk]);
+  }, [
+    chunkConfigModal?.documentId,
+    chunkConfigForm.ruleType,
+    chunkConfigForm.sourceChunkSize,
+    chunkConfigForm.sourceChunkOverlap,
+    chunkConfigForm.minChunkLength,
+    chunkConfigForm.parentChunkSize,
+    chunkConfigForm.parentOverlap,
+    chunkConfigForm.childChunkSize,
+    chunkConfigForm.childOverlap,
+    chunkConfigForm.summarySentenceCount,
+    chunkConfigForm.hypotheticalQuestionCount,
+    chunkConfigForm.metadataKeywordCount
+  ]);
 
   const runAssignChunks = async () => {
     if (!chunkConfigModal?.documentId) return;
@@ -663,14 +791,19 @@ function AdminView() {
     setDirectoryBusy(true);
     setDirectoryTip(null);
     try {
+      let publishForm = { ...defaultChunkForm };
+      const detailRes = await fetch(`${KB_API}/documents/${documentId}`);
+      if (detailRes.ok) {
+        publishForm = normalizeChunkForm(await detailRes.json());
+      }
       const publishRes = await fetch(`${KB_API}/documents/publish`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           documentId,
           directoryId: directory.id,
-          ruleType: "TOKEN",
-          config: { tokenSize: 800, tokenOverlap: 200, minChunk: 100 }
+          ruleType: publishForm.ruleType,
+          config: buildChunkConfigPayload(publishForm)
         })
       });
       if (!publishRes.ok) {
@@ -1253,29 +1386,31 @@ function AdminView() {
                     <div className="chunk-form-grid">
                       <div className="chunk-form-item">
                         <label>分片规则</label>
-                        <select value={chunkConfigForm.ruleType} onChange={(e) => setChunkConfigForm({ ...chunkConfigForm, ruleType: e.target.value })}>
-                          <option value="TOKEN">按字数切分</option>
-                          <option value="SENTENCE">按句子切分</option>
-                          <option value="PARAGRAPH">按段落切分</option>
-                          <option value="RECURSIVE">递归切分</option>
-                          <option value="HEADING">按标题切分</option>
-                          <option value="PARENT_CHILD">父子分片</option>
+                        <select value={chunkConfigForm.ruleType} onChange={(e) => setChunkConfigForm({ ...defaultChunkForm, ...chunkConfigForm, ruleType: e.target.value })}>
+                          {chunkStrategyOptions.map((item) => (
+                            <option key={item.value} value={item.value}>{item.label}</option>
+                          ))}
                         </select>
+                        <span className="chunk-form-help">
+                          {(chunkStrategyOptions.find((item) => item.value === chunkConfigForm.ruleType) || chunkStrategyOptions[0]).desc}
+                        </span>
                       </div>
-                      <div className="chunk-form-item">
-                        <label>单片大小</label>
-                        <input type="number" value={chunkConfigForm.tokenSize} onChange={(e) => setChunkConfigForm({ ...chunkConfigForm, tokenSize: e.target.value })} />
-                        <span className="chunk-form-help">建议控制单个分片的文本长度</span>
-                      </div>
-                      <div className="chunk-form-item">
-                        <label>重叠长度</label>
-                        <input type="number" value={chunkConfigForm.tokenOverlap} onChange={(e) => setChunkConfigForm({ ...chunkConfigForm, tokenOverlap: e.target.value })} />
-                        <span className="chunk-form-help">相邻分片保留的上下文长度</span>
-                      </div>
-                      <div className="chunk-form-item">
-                        <label>最小分片</label>
-                        <input type="number" value={chunkConfigForm.minChunk} onChange={(e) => setChunkConfigForm({ ...chunkConfigForm, minChunk: e.target.value })} />
-                        <span className="chunk-form-help">避免生成过短的无效分片</span>
+                      {(chunkFieldGroups[chunkConfigForm.ruleType] || []).map((field) => (
+                        <div key={field.key} className="chunk-form-item">
+                          <label>{field.label}</label>
+                          <input
+                            type="number"
+                            value={chunkConfigForm[field.key]}
+                            onChange={(e) => setChunkConfigForm({ ...chunkConfigForm, [field.key]: e.target.value })}
+                          />
+                          <span className="chunk-form-help">{field.help}</span>
+                        </div>
+                      ))}
+                      <div className="chunk-form-item chunk-form-note">
+                        <label>前索引说明</label>
+                        <span className="chunk-form-help">
+                          分段服务于大文件管理，源块服务于原文持久化，当前这里配置的是前索引方式。发布后，消费队列会按所选策略把源块转换成摘要、子块、假设问题或元数据检索入口。
+                        </span>
                       </div>
                     </div>
                     {directoryModalTip && (

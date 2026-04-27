@@ -1,6 +1,7 @@
 package org.sn.platform.ai.internal.dto.index;
 
 import jakarta.validation.constraints.NotBlank;
+import java.util.Map;
 
 /**
  * 索引入库的最小 Chunk 单元：
@@ -13,7 +14,14 @@ public record IndexChunkDto(
         /** chunk 文本：用于 embedding 与检索召回。 */
         @NotBlank String chunkText,
         /** 页码（可选，如 PDF）。 */
-        Integer pageNo
+        Integer pageNo,
+        /** 片段角色：fixed / sentence / parent / child / summary。 */
+        String chunkRole,
+        /** 父片 ID（父子分片时使用）。 */
+        String parentChunkId,
+        /** 文档内顺序。 */
+        Integer chunkOrder,
+        /** 索引入口附加元数据。 */
+        Map<String, Object> metadata
 ) {
 }
-

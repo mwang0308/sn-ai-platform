@@ -9,9 +9,9 @@ public interface KbChunkRepository extends JpaRepository<KbChunkEntity, String> 
 
     long countByDocumentIdAndDeletedFalse(String documentId);
 
-    List<KbChunkEntity> findByDocumentIdAndDeletedFalseOrderByCreatedAtAsc(String documentId);
+    List<KbChunkEntity> findByDocumentIdAndDeletedFalseOrderByChunkOrderAscCreatedAtAsc(String documentId);
 
-    List<KbChunkEntity> findTop50ByDocumentIdAndDeletedFalseOrderByCreatedAtAsc(String documentId);
+    List<KbChunkEntity> findTop50ByDocumentIdAndDeletedFalseOrderByChunkOrderAscCreatedAtAsc(String documentId);
 
     void deleteByDocumentId(String documentId);
 }

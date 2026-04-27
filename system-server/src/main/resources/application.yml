@@ -30,7 +30,7 @@ spring:
   sql:
     init:
       mode: always
-      schema-locations: classpath:db/migration/V1__init.sql,classpath:db/migration/V2__audit_columns.sql
+      schema-locations: classpath:db/migration/V1__init.sql,classpath:db/migration/V2__audit_columns.sql,classpath:db/migration/V3__kb_chunk_front_index_columns.sql
 
 server:
   port: 7771
@@ -40,3 +40,7 @@ management:
     web:
       exposure:
         include: health,info
+
+sn:
+  ai-agent:
+    index-base-url: ${SN_AI_AGENT_INDEX_BASE_URL:http://127.0.0.1:7773}

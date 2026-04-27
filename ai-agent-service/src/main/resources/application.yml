@@ -106,6 +106,9 @@ spring:
           password: ${MILVUS_PASSWORD:milvus}
 
 sn:
+  ai:
+    front-index:
+      llm-enabled: ${SN_FRONT_INDEX_LLM_ENABLED:false}
   agent:
     loop:
       max-steps: ${SN_AGENT_LOOP_MAX_STEPS:8}

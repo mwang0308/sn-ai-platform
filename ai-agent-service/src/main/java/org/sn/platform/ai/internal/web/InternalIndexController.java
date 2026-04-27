@@ -1,6 +1,8 @@
 package org.sn.platform.ai.internal.web;
 
 import jakarta.validation.Valid;
+import org.sn.platform.ai.internal.dto.index.DeleteIndexRequest;
+import org.sn.platform.ai.internal.dto.index.DeleteIndexResponse;
 import org.sn.platform.ai.internal.dto.index.PublishTaskIndexRequest;
 import org.sn.platform.ai.internal.dto.index.PublishTaskIndexResponse;
 import org.sn.platform.ai.internal.service.VectorIndexService;
@@ -28,5 +30,9 @@ public class InternalIndexController {
     public PublishTaskIndexResponse indexPublishTask(@Valid @RequestBody PublishTaskIndexRequest request) {
         return vectorIndexService.indexPublishTask(request);
     }
-}
 
+    @PostMapping("/delete-document")
+    public DeleteIndexResponse deleteDocumentIndex(@Valid @RequestBody DeleteIndexRequest request) {
+        return vectorIndexService.deleteByDocumentId(request.documentId());
+    }
+}
