@@ -1,6 +1,7 @@
 package org.sn.platform.chat.gateway.internal.agent;
 
 import java.util.List;
+import java.util.Map;
 
 /**
  * 多 Agent 编排执行响应（网关侧 DTO）。
@@ -28,6 +29,8 @@ public record AgentExecuteResponse(
         List<String> requiredSlots,
         /** 动作建议列表：由网关执行关键动作。 */
         List<AgentAction> actions,
+        /** 结构化交互负载：例如缺参表单定义。 */
+        Map<String, Object> interaction,
         /** 执行步骤日志：便于联调与可解释展示。 */
         List<AgentStepLogDto> steps
 ) {

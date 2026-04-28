@@ -1,6 +1,7 @@
 package org.sn.platform.chat.gateway.internal.agent;
 
 import jakarta.validation.constraints.NotBlank;
+import java.util.Map;
 
 /**
  * 发往 ai-agent-service 的统一聊天输入模型（与 ai-agent-service 内部定义保持一致）。
@@ -20,6 +21,8 @@ public record ChatInput(
         String knowledgeBaseId,
         /** 链路追踪 ID。 */
         String traceId,
+        /** 前端结构化补参（例如 WebSocket 表单回填 amount/invoice）。 */
+        Map<String, Object> slotValues,
         /** 强制转人工标记。 */
         boolean forceHuman
 ) {

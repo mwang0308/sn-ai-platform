@@ -1,6 +1,7 @@
 package org.sn.platform.ai.internal.dto.exec;
 
 import java.util.List;
+import java.util.Map;
 import org.sn.platform.ai.internal.dto.IntentType;
 import org.sn.platform.ai.internal.dto.NextAction;
 import org.sn.platform.ai.internal.dto.RagSource;
@@ -29,6 +30,8 @@ public record AgentExecuteResponse(
         List<String> requiredSlots,
         /** 动作建议列表：由网关执行关键动作。 */
         List<AgentAction> actions,
+        /** 结构化交互负载：例如缺参表单定义。 */
+        Map<String, Object> interaction,
         /** 执行步骤日志：用于联调与可解释展示。 */
         List<AgentStepLogDto> steps
 ) {

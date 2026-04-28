@@ -37,6 +37,14 @@ select {
   font-weight: 600;
 }
 
+.header-subtitle {
+  margin-top: 6px;
+  color: rgba(255, 255, 255, 0.82);
+  font-size: 13px;
+  line-height: 1.5;
+  max-width: 760px;
+}
+
 .nav-buttons {
   display: flex;
   gap: 10px;
@@ -68,6 +76,224 @@ select {
   padding: 20px;
   min-height: calc(100vh - 72px);
   gap: 20px;
+}
+
+.overview-page {
+  padding: 20px;
+  display: grid;
+  gap: 20px;
+}
+
+.overview-hero {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(320px, 440px);
+  gap: 20px;
+}
+
+.overview-hero-main,
+.overview-card {
+  background: #fff;
+  border: 1px solid #e9ecef;
+  border-radius: 8px;
+  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.05);
+}
+
+.overview-hero-main {
+  padding: 28px;
+  background:
+    linear-gradient(135deg, rgba(20, 58, 115, 0.98), rgba(16, 46, 92, 0.95)),
+    #143a73;
+  color: #fff;
+}
+
+.overview-eyebrow {
+  display: inline-flex;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.08);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.overview-hero-main h1 {
+  margin: 18px 0 14px;
+  font-size: 32px;
+  line-height: 1.25;
+}
+
+.overview-hero-main p {
+  margin: 0;
+  max-width: 760px;
+  color: rgba(255, 255, 255, 0.88);
+  line-height: 1.7;
+}
+
+.overview-tag-row,
+.overview-chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.overview-tag-row {
+  margin-top: 20px;
+}
+
+.overview-tag-row span,
+.overview-chip {
+  display: inline-flex;
+  align-items: center;
+  min-height: 32px;
+  padding: 0 12px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.overview-tag-row span {
+  background: rgba(255, 255, 255, 0.1);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: #fff;
+}
+
+.overview-hero-side {
+  display: grid;
+  gap: 14px;
+}
+
+.metric-card {
+  padding: 18px 20px;
+  border-radius: 8px;
+  border: 1px solid #e9ecef;
+  background: #fff;
+  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.05);
+}
+
+.metric-label {
+  display: block;
+  color: #5d6880;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.metric-card strong {
+  display: block;
+  margin-top: 10px;
+  color: #143a73;
+  font-size: 30px;
+  line-height: 1;
+}
+
+.metric-card p {
+  margin: 10px 0 0;
+  color: #5d6880;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.overview-section {
+  display: grid;
+  gap: 16px;
+}
+
+.overview-section-head h2 {
+  margin: 0;
+  color: #143a73;
+  font-size: 22px;
+}
+
+.overview-section-head p {
+  margin: 8px 0 0;
+  color: #667085;
+  line-height: 1.6;
+}
+
+.overview-section-head.compact h2 {
+  font-size: 20px;
+}
+
+.capability-grid,
+.architecture-grid {
+  display: grid;
+  gap: 16px;
+}
+
+.capability-grid {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.architecture-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.overview-card {
+  padding: 20px;
+}
+
+.overview-card h3 {
+  margin: 0 0 10px;
+  color: #143a73;
+  font-size: 18px;
+}
+
+.overview-card p {
+  margin: 0;
+  color: #475467;
+  line-height: 1.65;
+}
+
+.overview-chip {
+  background: #eef2fb;
+  color: #1a478a;
+}
+
+.architecture-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.architecture-top span {
+  color: #667085;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.overview-list {
+  margin: 0;
+  padding-left: 18px;
+  color: #475467;
+  line-height: 1.7;
+}
+
+.overview-two-col {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.module-list {
+  display: grid;
+  gap: 12px;
+}
+
+.module-item {
+  display: grid;
+  gap: 6px;
+  padding: 14px 16px;
+  border-radius: 8px;
+  background: #f8fafc;
+  border: 1px solid #e9ecef;
+}
+
+.module-item strong {
+  color: #143a73;
+}
+
+.module-item span {
+  color: #475467;
+  line-height: 1.6;
 }
 
 .left-sidebar {
@@ -1103,6 +1329,13 @@ button:disabled {
 }
 
 @media (max-width: 960px) {
+  .overview-hero,
+  .overview-two-col,
+  .capability-grid,
+  .architecture-grid {
+    grid-template-columns: 1fr;
+  }
+
   .container,
   .right-content {
     flex-direction: column;

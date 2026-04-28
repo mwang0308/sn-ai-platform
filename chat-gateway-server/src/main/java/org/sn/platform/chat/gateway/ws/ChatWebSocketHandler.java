@@ -6,6 +6,8 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.sn.platform.chat.gateway.core.ChatOrchestrator;
 import org.sn.platform.chat.gateway.core.ChatSessionStatus;
 import org.sn.platform.chat.gateway.persistence.ConversationLogService;
@@ -20,6 +22,8 @@ import org.springframework.web.socket.handler.TextWebSocketHandler;
 
 @Component
 public class ChatWebSocketHandler extends TextWebSocketHandler {
+
+    private static final Logger log = LoggerFactory.getLogger(ChatWebSocketHandler.class);
 
     private static final String ATTR_SESSION_ID = "sn.sessionId";
     private static final String ATTR_ROLE = "sn.role";
@@ -56,6 +60,8 @@ public class ChatWebSocketHandler extends TextWebSocketHandler {
         String role = qp.getOrDefault("role", "USER");
         String userId = qp.getOrDefault("userId", "");
         String advisorName = qp.getOrDefault("advisorName", "");
+        log.info("[ChatWebSocketHandler] WS 建连成功 wsSessionId={} sessionId={} role={} userId={} advisorName={}",
+                session.getId(), sessionId, role, userId, advisorName);
 
         if (!sessionId.isBlank()) {
             WsRole wsRole = safeRole(role);
@@ -70,6 +76,7 @@ public class ChatWebSocketHandler extends TextWebSocketHandler {
                     null,
                     0,
                     List.of(),
+                    Map.of(),
                     Instant.now()
             ));
         } else {
@@ -83,6 +90,7 @@ public class ChatWebSocketHandler extends TextWebSocketHandler {
                     null,
                     0,
                     List.of(),
+                    Map.of(),
                     Instant.now()
             ));
         }
@@ -94,15 +102,20 @@ public class ChatWebSocketHandler extends TextWebSocketHandler {
         try {
             inbound = objectMapper.readValue(message.getPayload(), WsInboundMessage.class);
         } catch (Exception ex) {
+            log.warn("[ChatWebSocketHandler] WS 消息解析失败 wsSessionId={} payload={} error={}", session.getId(), trim(message.getPayload(), 300), ex.getMessage());
             send(session, error("invalid json"));
             return;
         }
+        log.info("[ChatWebSocketHandler] 收到 WS 消息 wsSessionId={} type={} inboundSessionId={} role={} content={} forceHuman={}",
+                session.getId(), inbound.type(), inbound.sessionId(), inbound.role(), trim(inbound.content(), 200), inbound.forceHuman());
 
         if (inbound.type() == WsMessageType.REGISTER) {
             // REGISTER：把当前 WS 连接绑定到某个 sessionId，并记录 role（用户/顾问）。
             String sessionId = normalizeSessionId(inbound.sessionId());
             WsRole role = inbound.role() == null ? WsRole.USER : inbound.role();
             bindSession(session, sessionId, role, inbound.userId(), inbound.advisorName());
+            log.info("[ChatWebSocketHandler] WS REGISTER 完成 wsSessionId={} sessionId={} role={} userId={} advisorName={}",
+                    session.getId(), sessionId, role, inbound.userId(), inbound.advisorName());
             send(session, new WsOutboundMessage(
                     WsMessageType.SYSTEM,
                     sessionId,
@@ -113,6 +126,7 @@ public class ChatWebSocketHandler extends TextWebSocketHandler {
                     null,
                     0,
                     List.of(),
+                    Map.of(),
                     Instant.now()
             ));
             return;
@@ -122,16 +136,19 @@ public class ChatWebSocketHandler extends TextWebSocketHandler {
         WsRole role = (WsRole) session.getAttributes().get(ATTR_ROLE);
         if (sessionId == null || role == null) {
             // 没绑定会话就不处理 CHAT，避免“无会话的消息”在服务端找不到路由。
+            log.warn("[ChatWebSocketHandler] WS CHAT 被拒绝，缺少会话绑定 wsSessionId={}", session.getId());
             send(session, error("missing REGISTER"));
             return;
         }
 
-        if (inbound.type() != WsMessageType.CHAT) {
+        if (inbound.type() != WsMessageType.CHAT && inbound.type() != WsMessageType.SLOT_SUBMIT) {
             send(session, error("unsupported type"));
             return;
         }
 
         if (role == WsRole.ADVISOR) {
+            log.info("[ChatWebSocketHandler] 顾问消息桥接 sessionId={} advisorName={} content={}",
+                    sessionId, session.getAttributes().getOrDefault(ATTR_ADVISOR_NAME, "advisor"), trim(inbound.content(), 200));
             // 顾问消息：直接桥接发给用户（不走 Agent），并把会话标记为 IN_HUMAN。
             orchestrator.markInHuman(sessionId);
             conversationLogService.appendMessage(sessionId, "ADVISOR",
@@ -146,21 +163,25 @@ public class ChatWebSocketHandler extends TextWebSocketHandler {
                     sessionId,
                     WsRole.ADVISOR,
                     (String) session.getAttributes().getOrDefault(ATTR_ADVISOR_NAME, "advisor"),
-                    inbound.content(),
-                    "HUMAN_HANDOFF",
-                    null,
-                    1.0,
-                    List.of(),
-                    Instant.now()
-            ));
+                        inbound.content(),
+                        "HUMAN_HANDOFF",
+                        null,
+                        1.0,
+                        List.of(),
+                        Map.of(),
+                        Instant.now()
+                ));
             return;
         }
 
         // 用户消息：如果处于转人工流程（WAITING_HUMAN/IN_HUMAN）则优先桥接到顾问，否则走 Agent。
         ChatSessionStatus status = orchestrator.getStatus(sessionId);
+        log.info("[ChatWebSocketHandler] 用户消息进入路由 sessionId={} status={} hasAdvisor={} content={}",
+                sessionId, status, registry.hasAdvisor(sessionId), trim(inbound.content(), 200));
         if (status == ChatSessionStatus.WAITING_HUMAN || status == ChatSessionStatus.IN_HUMAN || registry.hasAdvisor(sessionId)) {
             // 已经转人工：有顾问就转发给顾问；没有顾问就回复“等待接单”。
             if (registry.hasAdvisor(sessionId)) {
+                log.info("[ChatWebSocketHandler] 用户消息桥接给顾问 sessionId={}", sessionId);
                 conversationLogService.appendMessage(sessionId, "USER",
                         (String) session.getAttributes().getOrDefault(ATTR_USER_ID, "user"),
                         inbound.content(),
@@ -178,9 +199,11 @@ public class ChatWebSocketHandler extends TextWebSocketHandler {
                         null,
                         1.0,
                         List.of(),
+                        Map.of(),
                         Instant.now()
                 ));
             } else {
+                log.info("[ChatWebSocketHandler] 会话等待顾问接入 sessionId={}", sessionId);
                 send(session, new WsOutboundMessage(
                         WsMessageType.SYSTEM,
                         sessionId,
@@ -191,6 +214,7 @@ public class ChatWebSocketHandler extends TextWebSocketHandler {
                         null,
                         1.0,
                         List.of(),
+                        Map.of(),
                         Instant.now()
                 ));
             }
@@ -198,29 +222,38 @@ public class ChatWebSocketHandler extends TextWebSocketHandler {
         }
 
         // Agent 路径：复用 REST 的 ChatOrchestrator（路由 -> RAG/转人工/讨论组/报账占位）。
+        String inboundContent = inbound.type() == WsMessageType.SLOT_SUBMIT
+                ? null
+                : inbound.content();
         ChatSendResponse response = orchestrator.handle(new ChatSendRequest(
                 sessionId,
                 (String) session.getAttributes().getOrDefault(ATTR_USER_ID, "u-unknown"),
                 inbound.knowledgeBaseId(),
                 inbound.traceId(),
-                "text",
-                inbound.content(),
+                inbound.type() == WsMessageType.SLOT_SUBMIT ? "form" : "text",
+                inboundContent,
+                inbound.slotValues(),
                 inbound.forceHuman()
         ));
+        log.info("[ChatWebSocketHandler] Agent 响应返回 sessionId={} intent={} ticketId={} confidence={} message={}",
+                sessionId, response.intent(), response.ticketId(), response.confidence(), trim(response.message(), 240));
 
-        // 给用户侧回推两条消息：用户自己的 echo + AI 的回复（前端就能直接按时间流式追加）。
-        broadcaster.toUsers(sessionId, new WsOutboundMessage(
-                WsMessageType.CHAT,
-                sessionId,
-                WsRole.USER,
-                "用户",
-                inbound.content(),
-                response.intent(),
-                response.ticketId(),
-                response.confidence(),
-                List.of(),
-                Instant.now()
-        ));
+        // 给用户侧回推两条消息：普通聊天时回显用户输入；表单提交时前端通常已本地渲染，不重复 echo。
+        if (inbound.type() == WsMessageType.CHAT && inbound.content() != null && !inbound.content().isBlank()) {
+            broadcaster.toUsers(sessionId, new WsOutboundMessage(
+                    WsMessageType.CHAT,
+                    sessionId,
+                    WsRole.USER,
+                    "用户",
+                    inbound.content(),
+                    response.intent(),
+                    response.ticketId(),
+                    response.confidence(),
+                    List.of(),
+                    Map.of(),
+                    Instant.now()
+            ));
+        }
         broadcaster.toUsers(sessionId, new WsOutboundMessage(
                 WsMessageType.CHAT,
                 sessionId,
@@ -231,11 +264,29 @@ public class ChatWebSocketHandler extends TextWebSocketHandler {
                 response.ticketId(),
                 response.confidence(),
                 response.sources(),
+                response.interaction() == null ? Map.of() : response.interaction(),
                 Instant.now()
         ));
 
+        if (response.requiredSlots() != null && !response.requiredSlots().isEmpty()) {
+            broadcaster.toUsers(sessionId, new WsOutboundMessage(
+                    WsMessageType.FORM_REQUEST,
+                    sessionId,
+                    WsRole.USER,
+                    "system",
+                    "请补齐表单后继续流程",
+                    response.intent(),
+                    response.ticketId(),
+                    response.confidence(),
+                    List.of(),
+                    response.interaction() == null ? Map.of("requiredSlots", response.requiredSlots()) : response.interaction(),
+                    Instant.now()
+            ));
+        }
+
         // 如果本次被路由为转人工，通知顾问侧“有新工单/新会话可以接入”。
         if ("HUMAN_HANDOFF".equalsIgnoreCase(response.intent())) {
+            log.info("[ChatWebSocketHandler] 会话进入转人工通知顾问侧 sessionId={} ticketId={}", sessionId, response.ticketId());
             broadcaster.toAdvisors(sessionId, new WsOutboundMessage(
                     WsMessageType.SYSTEM,
                     sessionId,
@@ -246,6 +297,7 @@ public class ChatWebSocketHandler extends TextWebSocketHandler {
                     response.ticketId(),
                     response.confidence(),
                     List.of(),
+                    Map.of(),
                     Instant.now()
             ));
         }
@@ -255,6 +307,8 @@ public class ChatWebSocketHandler extends TextWebSocketHandler {
     public void afterConnectionClosed(WebSocketSession session, CloseStatus status) {
         String sessionId = (String) session.getAttributes().get(ATTR_SESSION_ID);
         WsRole role = (WsRole) session.getAttributes().get(ATTR_ROLE);
+        log.info("[ChatWebSocketHandler] WS 连接关闭 wsSessionId={} sessionId={} role={} closeStatus={}",
+                session.getId(), sessionId, role, status);
         registry.leave(sessionId, role, session);
     }
 
@@ -271,6 +325,8 @@ public class ChatWebSocketHandler extends TextWebSocketHandler {
         registry.join(sessionId, role, session);
         // 确保会话元信息落库（WS 可能先于 REST 建立）
         conversationLogService.ensureSession(sessionId, userId, null, orchestrator.getStatus(sessionId));
+        log.info("[ChatWebSocketHandler] WS 绑定会话完成 wsSessionId={} sessionId={} role={} userId={} advisorName={}",
+                session.getId(), sessionId, role, userId, advisorName);
     }
 
     private void send(WebSocketSession session, WsOutboundMessage msg) {
@@ -295,6 +351,7 @@ public class ChatWebSocketHandler extends TextWebSocketHandler {
                 null,
                 0,
                 List.of(),
+                Map.of(),
                 Instant.now()
         );
     }
@@ -334,5 +391,16 @@ public class ChatWebSocketHandler extends TextWebSocketHandler {
             map.put(key, value);
         }
         return map;
+    }
+
+    private static String trim(String text, int maxLen) {
+        if (text == null) {
+            return null;
+        }
+        String value = text.trim();
+        if (value.length() <= maxLen) {
+            return value;
+        }
+        return value.substring(0, maxLen) + "...";
     }
 }

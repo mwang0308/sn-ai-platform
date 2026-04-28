@@ -13,6 +13,8 @@ import java.util.Objects;
 import java.util.UUID;
 import java.security.MessageDigest;
 import java.util.HexFormat;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.apache.tika.metadata.Metadata;
 import org.apache.tika.metadata.TikaCoreProperties;
 import org.apache.tika.parser.AutoDetectParser;
@@ -81,6 +83,8 @@ import org.xml.sax.SAXException;
 @Service
 @Primary
 public class JpaKnowledgeAdminService implements KnowledgeAdminService {
+
+    private static final Logger log = LoggerFactory.getLogger(JpaKnowledgeAdminService.class);
 
     private final KbDirectoryRepository directoryRepo;
     private final KbDocumentRepository documentRepo;
@@ -208,6 +212,8 @@ public class JpaKnowledgeAdminService implements KnowledgeAdminService {
     public HotwordRecordResponse recordHotword(HotwordRecordRequest request) {
         String question = request.question();
         List<String> keywords = extractKeywords(question);
+        log.info("[KnowledgeAdminService] 记录热词 question={} directoryId={} keywords={}",
+                trim(question, 160), request.directoryId(), keywords);
 
         LocalDate today = LocalDate.now();
         for (String k : keywords) {
@@ -232,7 +238,9 @@ public class JpaKnowledgeAdminService implements KnowledgeAdminService {
             stat.setUpdatedAt(Instant.now());
             hotwordDailyStatRepo.save(stat);
         }
-        return new HotwordRecordResponse(question, keywords);
+        HotwordRecordResponse response = new HotwordRecordResponse(question, keywords);
+        log.info("[KnowledgeAdminService] 热词记录完成 question={} keywordsCount={}", trim(question, 160), keywords.size());
+        return response;
     }
 
     @Override
@@ -868,6 +876,17 @@ public class JpaKnowledgeAdminService implements KnowledgeAdminService {
 
     private static boolean bool(Boolean v) {
         return v != null && v;
+    }
+
+    private static String trim(String text, int maxLen) {
+        if (text == null) {
+            return null;
+        }
+        String value = text.trim();
+        if (value.length() <= maxLen) {
+            return value;
+        }
+        return value.substring(0, maxLen) + "...";
     }
 
     private record ChunkRuleSnapshot(

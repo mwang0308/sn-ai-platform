@@ -4,6 +4,7 @@ import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
+import java.math.BigDecimal;
 import java.time.Instant;
 
 @Entity
@@ -22,6 +23,15 @@ public class ExpenseCaseEntity {
 
     @Column(name = "status", length = 32, nullable = false)
     private String status;
+
+    @Column(name = "claimed_amount", precision = 12, scale = 2)
+    private BigDecimal claimedAmount;
+
+    @Column(name = "invoice_provided")
+    private Boolean invoiceProvided;
+
+    @Column(name = "last_user_content", length = 2000)
+    private String lastUserContent;
 
     @Column(name = "created_at", nullable = false)
     private Instant createdAt;
@@ -76,5 +86,28 @@ public class ExpenseCaseEntity {
     public void setUpdatedAt(Instant updatedAt) {
         this.updatedAt = updatedAt;
     }
-}
 
+    public BigDecimal getClaimedAmount() {
+        return claimedAmount;
+    }
+
+    public void setClaimedAmount(BigDecimal claimedAmount) {
+        this.claimedAmount = claimedAmount;
+    }
+
+    public Boolean getInvoiceProvided() {
+        return invoiceProvided;
+    }
+
+    public void setInvoiceProvided(Boolean invoiceProvided) {
+        this.invoiceProvided = invoiceProvided;
+    }
+
+    public String getLastUserContent() {
+        return lastUserContent;
+    }
+
+    public void setLastUserContent(String lastUserContent) {
+        this.lastUserContent = lastUserContent;
+    }
+}

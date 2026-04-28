@@ -1,5 +1,12 @@
 import { useEffect, useState } from "react";
-import { agentSteps } from "./mockData";
+import {
+  agentSteps,
+  architectureLayers,
+  capabilityCards,
+  moduleMap,
+  overviewMetrics,
+  resumeHighlights
+} from "./mockData";
 
 const KB_API = "http://localhost:7771/api/kb";
 const HUMAN_API = "http://localhost:7771/api/human/tickets";
@@ -15,6 +22,7 @@ const adminSections = [
 ];
 
 const viewTabs = [
+  { key: "overview", label: "项目总览" },
   { key: "admin", label: "后台管理" },
   { key: "chat", label: "聊天室" },
   { key: "expense", label: "报账Agent" }
@@ -86,11 +94,14 @@ const chunkFieldGroups = {
 };
 
 function App() {
-  const [activeView, setActiveView] = useState("admin");
+  const [activeView, setActiveView] = useState("overview");
   return (
     <div className="app">
       <header className="header">
-        <div className="header-title">企业级智能客服与知识库系统</div>
+        <div>
+          <div className="header-title">山能数科内部 AI 数字化升级平台</div>
+          <div className="header-subtitle">企业知识查询、业务咨询、RAG 检索、MCP 工具调用与转人工协同的一体化系统</div>
+        </div>
         <div className="nav-buttons">
           {viewTabs.map((tab) => (
             <button key={tab.key} className={activeView === tab.key ? "active" : ""} onClick={() => setActiveView(tab.key)}>
@@ -99,9 +110,118 @@ function App() {
           ))}
         </div>
       </header>
+      {activeView === "overview" && <OverviewView />}
       {activeView === "admin" && <AdminView />}
       {activeView === "chat" && <ChatView />}
       {activeView === "expense" && <ExpenseView />}
+    </div>
+  );
+}
+
+function OverviewView() {
+  return (
+    <div className="overview-page">
+      <section className="overview-hero">
+        <div className="overview-hero-main">
+          <span className="overview-eyebrow">Resume-aligned showcase</span>
+          <h1>把企业知识问答、业务 Agent 和人工顾问接到同一条执行链路上</h1>
+          <p>
+            项目基于 Spring Cloud + Spring AI 构建，统一承接知识查询、业务咨询和报账等自动化流程。
+            交互层通过 WebSocket 实现实时多轮对话，检索层通过 RAG + Milvus 提升问答准确率，
+            执行层通过 MCP Server 打通上传影像、报账生成、查询等业务动作。
+          </p>
+          <div className="overview-tag-row">
+            <span>Spring Cloud</span>
+            <span>Spring AI</span>
+            <span>RAG</span>
+            <span>Milvus</span>
+            <span>MCP</span>
+            <span>WebSocket</span>
+            <span>RocketMQ</span>
+            <span>Redis</span>
+            <span>MySQL</span>
+          </div>
+        </div>
+        <div className="overview-hero-side">
+          {overviewMetrics.map((item) => (
+            <div key={item.label} className="metric-card">
+              <span className="metric-label">{item.label}</span>
+              <strong>{item.value}</strong>
+              <p>{item.detail}</p>
+            </div>
+          ))}
+        </div>
+      </section>
+
+      <section className="overview-section">
+        <div className="overview-section-head">
+          <h2>核心能力</h2>
+          <p>围绕简历里的业务闭环，把系统能力拆成对外能讲清楚的三块。</p>
+        </div>
+        <div className="capability-grid">
+          {capabilityCards.map((card) => (
+            <article key={card.title} className="overview-card">
+              <h3>{card.title}</h3>
+              <p>{card.description}</p>
+              <div className="overview-chip-row">
+                {card.tags.map((tag) => (
+                  <span key={tag} className="overview-chip">{tag}</span>
+                ))}
+              </div>
+            </article>
+          ))}
+        </div>
+      </section>
+
+      <section className="overview-section">
+        <div className="overview-section-head">
+          <h2>系统架构</h2>
+          <p>当前仓库里的模块已经和简历描述基本对齐，下面直接映射到实现层。</p>
+        </div>
+        <div className="architecture-grid">
+          {architectureLayers.map((layer) => (
+            <article key={layer.name} className="overview-card architecture-card">
+              <div className="architecture-top">
+                <h3>{layer.name}</h3>
+                <span>{layer.stack}</span>
+              </div>
+              <ul className="overview-list">
+                {layer.points.map((point) => (
+                  <li key={point}>{point}</li>
+                ))}
+              </ul>
+            </article>
+          ))}
+        </div>
+      </section>
+
+      <section className="overview-section overview-two-col">
+        <article className="overview-card">
+          <div className="overview-section-head compact">
+            <h2>个人贡献</h2>
+            <p>提炼成项目答辩和面试时最容易展开的点。</p>
+          </div>
+          <ul className="overview-list">
+            {resumeHighlights.map((item) => (
+              <li key={item}>{item}</li>
+            ))}
+          </ul>
+        </article>
+        <article className="overview-card">
+          <div className="overview-section-head compact">
+            <h2>模块落点</h2>
+            <p>直接对应当前多模块工程结构，避免展示与代码脱节。</p>
+          </div>
+          <div className="module-list">
+            {moduleMap.map((item) => (
+              <div key={item.name} className="module-item">
+                <strong>{item.name}</strong>
+                <span>{item.responsibility}</span>
+              </div>
+            ))}
+          </div>
+        </article>
+      </section>
     </div>
   );
 }
@@ -1526,15 +1646,16 @@ function AdminView() {
 }
 
 function ChatView() {
-  const [messages, setMessages] = useState([]);
-  const [input, setInput] = useState("报账流程是什么？");
-  const [sessionId, setSessionId] = useState(() => {
+  const createSessionId = () => {
     try {
       return `S-${crypto.randomUUID()}`;
     } catch {
       return `S-${Date.now()}`;
     }
-  });
+  };
+  const [messages, setMessages] = useState([]);
+  const [input, setInput] = useState("报账流程是什么？");
+  const [sessionId, setSessionId] = useState(() => createSessionId());
   const [lastIntent, setLastIntent] = useState("");
   const [lastSources, setLastSources] = useState([]);
   const [forceHuman, setForceHuman] = useState(false);
@@ -1584,15 +1705,19 @@ function ChatView() {
     };
   }, [sessionId, wsRole, advisorName]);
 
+  const startNewSession = () => {
+    setSessionId(createSessionId());
+    setMessages([]);
+    setLastIntent("");
+    setLastSources([]);
+    setStatus("已切换到新会话");
+    setForceHuman(false);
+  };
+
   const sendMessage = async () => {
     const text = input.trim();
     if (!text) return;
     setStatus("");
-    // 本地先追加一条 echo（避免等待网络返回时界面空白）
-    setMessages((v) => [
-      ...v,
-      { role: wsRole, title: wsRole === "ADVISOR" ? `顾问(${advisorName || "未命名"})` : "用户", body: text }
-    ]);
     setInput("");
 
     try {
@@ -1615,6 +1740,10 @@ function ChatView() {
         if (wsRole === "ADVISOR") {
           throw new Error("顾问模式需要 WebSocket 连接");
         }
+        setMessages((v) => [
+          ...v,
+          { role: "USER", title: "用户", body: text }
+        ]);
         const res = await fetch(`${CHAT_API}/send`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -1641,6 +1770,17 @@ function ChatView() {
     }
   };
 
+  const handleInputKeyDown = (e) => {
+    if (e.key !== "Enter") {
+      return;
+    }
+    if (e.shiftKey) {
+      return;
+    }
+    e.preventDefault();
+    void sendMessage();
+  };
+
   return (
     <div className="container">
       <aside className="left-sidebar">
@@ -1650,6 +1790,9 @@ function ChatView() {
         <div className="form-group">
           <label>会话ID（同一会话用于桥接）</label>
           <input value={sessionId} onChange={(e) => setSessionId(e.target.value)} />
+          <div className="button-row" style={{ marginTop: 8 }}>
+            <button className="secondary" onClick={startNewSession}>新会话</button>
+          </div>
         </div>
         <div className="form-group">
           <label>连接身份</label>
@@ -1676,7 +1819,10 @@ function ChatView() {
         <div className="column">
           <h2>消息区</h2>
           {messages.map((m, i) => <div key={i} className="message">{m.title}: {m.body}</div>)}
-          <div className="input-area"><input value={input} onChange={(e) => setInput(e.target.value)} /><button onClick={sendMessage}>发送</button></div>
+          <div className="input-area">
+            <input value={input} onChange={(e) => setInput(e.target.value)} onKeyDown={handleInputKeyDown} />
+            <button onClick={sendMessage}>发送</button>
+          </div>
         </div>
         <div className="column">
           <h2>溯源与热词</h2>
@@ -1706,17 +1852,21 @@ function ExpenseView() {
       </aside>
       <div className="right-content">
         <div className="column">
-          <h2>表单输入</h2>
+          <h2>报账 Agent 执行台</h2>
+          <div className="inline-alert info">
+            Agent 通过 ReAct + MCP 工具调用，把自然语言报账诉求拆成资料校验、影像上传和单据生成等标准步骤。
+          </div>
           <div className="form-group"><label>用户信息</label><input defaultValue="张三 / 解决方案事业部" /></div>
           <div className="form-group"><label>报销事由</label><input defaultValue="客户拜访差旅费" /></div>
           <div className="form-group"><label>上传发票</label><input type="file" /></div>
           <div className="button-row"><button className="secondary" onClick={() => setStep((v) => Math.max(0, v - 1))}>上一步</button><button onClick={() => setStep((v) => Math.min(agentSteps.length - 1, v + 1))}>下一步</button></div>
         </div>
         <div className="column">
-          <h2>状态提示</h2>
+          <h2>执行状态</h2>
           <div className="list-card"><strong>当前状态</strong><span>{agentSteps[step]}</span></div>
           <div className="list-card"><strong>报账单号</strong><span>#EXP-20260423-0019</span></div>
-          <div className="list-card"><strong>说明</strong><span>当前页面用于演示状态机步骤推进，暂不对接后端。</span></div>
+          <div className="list-card"><strong>工具轨迹</strong><span>{"queryUserProfile -> queryInvoiceAssets -> uploadImage -> createExpenseForm"}</span></div>
+          <div className="list-card"><strong>价值说明</strong><span>把“知识获取”延伸到“业务执行”，是这个项目相对普通客服系统的核心区别。</span></div>
         </div>
       </div>
     </div>

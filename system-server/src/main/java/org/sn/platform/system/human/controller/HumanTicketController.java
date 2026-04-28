@@ -6,6 +6,8 @@ import org.sn.platform.system.human.dto.HumanTicketDto;
 import org.sn.platform.system.human.service.HumanTicketService;
 import jakarta.validation.Valid;
 import java.util.List;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -19,6 +21,8 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/api/human/tickets")
 public class HumanTicketController {
 
+    private static final Logger log = LoggerFactory.getLogger(HumanTicketController.class);
+
     private final HumanTicketService humanTicketService;
 
     public HumanTicketController(HumanTicketService humanTicketService) {
@@ -27,12 +31,15 @@ public class HumanTicketController {
 
     @GetMapping
     public List<HumanTicketDto> listTickets() {
+        log.info("[HumanTicketController] 查询人工工单列表");
         return humanTicketService.listTickets();
     }
 
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
     public HumanTicketDto createTicket(@Valid @RequestBody CreateHumanTicketRequest request) {
+        log.info("[HumanTicketController] 创建人工工单 sessionId={} userId={} question={}",
+                request.sessionId(), request.userId(), trim(request.question(), 200));
         return humanTicketService.createTicket(request);
     }
 
@@ -41,6 +48,7 @@ public class HumanTicketController {
             @PathVariable String ticketId,
             @Valid @RequestBody HumanTicketActionRequest request
     ) {
+        log.info("[HumanTicketController] 接单 ticketId={} advisorName={}", ticketId, request.advisorName());
         return humanTicketService.acceptTicket(ticketId, request.advisorName());
     }
 
@@ -49,6 +57,18 @@ public class HumanTicketController {
             @PathVariable String ticketId,
             @Valid @RequestBody HumanTicketActionRequest request
     ) {
+        log.info("[HumanTicketController] 结单 ticketId={} advisorName={}", ticketId, request.advisorName());
         return humanTicketService.closeTicket(ticketId, request.advisorName());
+    }
+
+    private static String trim(String text, int maxLen) {
+        if (text == null) {
+            return null;
+        }
+        String value = text.trim();
+        if (value.length() <= maxLen) {
+            return value;
+        }
+        return value.substring(0, maxLen) + "...";
     }
 }

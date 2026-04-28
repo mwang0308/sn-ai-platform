@@ -4,6 +4,8 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.sn.platform.ai.internal.dto.ChatInput;
 import org.sn.platform.ai.internal.dto.IntentType;
 import org.sn.platform.ai.internal.dto.NextAction;
@@ -12,6 +14,8 @@ import org.springframework.stereotype.Service;
 
 @Service
 public class RouterAgentService {
+
+    private static final Logger log = LoggerFactory.getLogger(RouterAgentService.class);
 
     /**
      * 语义分类器链：可插拔（Embedding/LLM 等）。
@@ -28,6 +32,10 @@ public class RouterAgentService {
     }
 
     public RouteResult route(ChatInput input) {
+        log.info("[RouterAgent] 开始路由 sessionId={} userId={} knowledgeBaseId={} forceHuman={} content={}",
+                input == null ? null : input.sessionId(), input == null ? null : input.userId(),
+                input == null ? null : input.knowledgeBaseId(), input != null && input.forceHuman(),
+                trim(input == null ? null : input.content(), 200));
         // 第一段：规则预判（方案文档 7.4）
         // 关键路径（转人工/报账/讨论组）不完全交给模型自由发挥，先用规则兜底。
         if (input.forceHuman()) {
@@ -84,10 +92,12 @@ public class RouterAgentService {
             try {
                 var r = c.classify(input);
                 if (r.isPresent()) {
+                    log.info("[RouterAgent] 分类器命中 classifier={} intent={} confidence={} reason={}",
+                            c.getClass().getSimpleName(), r.get().intent(), r.get().confidence(), r.get().reason());
                     return r.get();
                 }
             } catch (Exception ignored) {
-                // ignore and continue
+                log.warn("[RouterAgent] 分类器执行失败 classifier={} error={}", c.getClass().getSimpleName(), ignored.getMessage());
             }
         }
 
@@ -127,5 +137,16 @@ public class RouterAgentService {
             }
         }
         return false;
+    }
+
+    private static String trim(String text, int maxLen) {
+        if (text == null) {
+            return null;
+        }
+        String value = text.trim();
+        if (value.length() <= maxLen) {
+            return value;
+        }
+        return value.substring(0, maxLen) + "...";
     }
 }

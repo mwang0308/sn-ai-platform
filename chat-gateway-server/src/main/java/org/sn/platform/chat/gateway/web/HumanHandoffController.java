@@ -3,6 +3,8 @@ package org.sn.platform.chat.gateway.web;
 import jakarta.validation.Valid;
 import java.time.Instant;
 import java.util.List;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.sn.platform.chat.gateway.core.ChatOrchestrator;
 import org.sn.platform.chat.gateway.internal.system.HumanTicketDto;
 import org.sn.platform.chat.gateway.internal.system.SystemServerClient;
@@ -30,6 +32,8 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/api/gateway/human")
 public class HumanHandoffController {
 
+    private static final Logger log = LoggerFactory.getLogger(HumanHandoffController.class);
+
     private final SystemServerClient systemServerClient;
     private final ChatOrchestrator orchestrator;
     private final WsBroadcaster wsBroadcaster;
@@ -52,25 +56,32 @@ public class HumanHandoffController {
 
     @PostMapping("/tickets/{ticketId}/accept")
     public HumanTicketDto accept(@PathVariable String ticketId, @Valid @RequestBody HumanTicketActionRequest request) {
+        log.info("[HumanHandoffController] 接单请求 ticketId={} advisorName={}", ticketId, request.advisorName());
         HumanTicketDto ticket = systemServerClient.acceptHumanTicket(ticketId, request.advisorName());
         if (ticket != null && ticket.sessionId() != null) {
             orchestrator.markInHuman(ticket.sessionId());
             notifySession(ticket.sessionId(), "顾问已接单，已进入人工会话。");
         }
+        log.info("[HumanHandoffController] 接单完成 ticketId={} sessionId={} status={}", ticketId,
+                ticket == null ? null : ticket.sessionId(), ticket == null ? null : ticket.status());
         return ticket;
     }
 
     @PostMapping("/tickets/{ticketId}/close")
     public HumanTicketDto close(@PathVariable String ticketId, @Valid @RequestBody HumanTicketActionRequest request) {
+        log.info("[HumanHandoffController] 结单请求 ticketId={} advisorName={}", ticketId, request.advisorName());
         HumanTicketDto ticket = systemServerClient.closeHumanTicket(ticketId, request.advisorName());
         if (ticket != null && ticket.sessionId() != null) {
             orchestrator.markActive(ticket.sessionId());
             notifySession(ticket.sessionId(), "工单已结单，会话已结束（后续提问将重新由 AI 处理）。");
         }
+        log.info("[HumanHandoffController] 结单完成 ticketId={} sessionId={} status={}", ticketId,
+                ticket == null ? null : ticket.sessionId(), ticket == null ? null : ticket.status());
         return ticket;
     }
 
     private void notifySession(String sessionId, String text) {
+        log.info("[HumanHandoffController] 推送人工会话通知 sessionId={} text={}", sessionId, text);
         conversationLogService.appendMessage(sessionId, "SYSTEM", "system", text, "HUMAN_HANDOFF", null, 1.0);
         WsOutboundMessage wsMsg = new WsOutboundMessage(
                 WsMessageType.SYSTEM,
@@ -82,6 +93,7 @@ public class HumanHandoffController {
                 null,
                 1.0,
                 List.of(),
+                java.util.Map.of(),
                 Instant.now()
         );
         wsBroadcaster.toUsers(sessionId, wsMsg);
@@ -92,7 +104,9 @@ public class HumanHandoffController {
                 text,
                 List.of(),
                 null,
-                1.0
+                1.0,
+                List.of(),
+                java.util.Map.of()
         );
         sseEmitterRegistry.send(sessionId, "chat", ssePayload);
     }

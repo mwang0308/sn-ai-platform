@@ -1,6 +1,7 @@
 package org.sn.platform.chat.gateway.web.dto;
 
 import jakarta.validation.constraints.NotBlank;
+import java.util.Map;
 
 /**
  * 前端调用网关的发送消息请求（REST）。
@@ -19,7 +20,9 @@ public record ChatSendRequest(
         /** 输入类型：text / file / url / video_url。 */
         @NotBlank String inputType,
         /** 输入内容。 */
-        @NotBlank String content,
+        String content,
+        /** 前端结构化补参（例如金额、发票说明）。 */
+        Map<String, Object> slotValues,
         /** 是否强制转人工。 */
         boolean forceHuman
 ) {

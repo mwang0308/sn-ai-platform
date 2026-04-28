@@ -2,6 +2,7 @@ package org.sn.platform.chat.gateway.ws;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import org.sn.platform.chat.gateway.web.dto.ChatSourceDto;
 
 /**
@@ -10,7 +11,7 @@ import org.sn.platform.chat.gateway.web.dto.ChatSourceDto;
  * 设计原则：尽量与 REST 返回结构对齐（intent/ticketId/sources/confidence），便于前端统一处理。
  */
 public record WsOutboundMessage(
-        /** 消息类型：CHAT/SYSTEM/ERROR。 */
+        /** 消息类型：CHAT/SYSTEM/ERROR/FORM_REQUEST。 */
         WsMessageType type,
         /** 会话 ID。 */
         String sessionId,
@@ -28,6 +29,8 @@ public record WsOutboundMessage(
         double confidence,
         /** 溯源列表（RAG 时）。 */
         List<ChatSourceDto> sources,
+        /** 结构化扩展负载（例如缺失槽位表单定义）。 */
+        Map<String, Object> payload,
         /** 服务端时间戳。 */
         Instant ts
 ) {

@@ -1,5 +1,7 @@
 package org.sn.platform.chat.gateway.ws;
 
+import java.util.Map;
+
 /**
  * WebSocket 入站消息（前端/顾问发给网关）。
  * <p>
@@ -24,6 +26,8 @@ public record WsInboundMessage(
         String traceId,
         /** 聊天内容（CHAT 时必填）。 */
         String content,
+        /** 前端结构化补参（SLOT_SUBMIT 时使用）。 */
+        Map<String, Object> slotValues,
         /** 是否强制转人工（用户侧点击转人工按钮时）。 */
         boolean forceHuman
 ) {

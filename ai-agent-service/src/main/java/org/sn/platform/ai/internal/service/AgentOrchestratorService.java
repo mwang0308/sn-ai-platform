@@ -5,6 +5,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.sn.platform.ai.internal.agent.AgentOutput;
 import org.sn.platform.ai.internal.agent.ExpenseAgent;
 import org.sn.platform.ai.internal.agent.GroupAdviceAgent;
@@ -29,6 +31,8 @@ import org.springframework.stereotype.Service;
  */
 @Service
 public class AgentOrchestratorService {
+
+    private static final Logger log = LoggerFactory.getLogger(AgentOrchestratorService.class);
 
     private final RouterAgentService routerAgentService;
     private final RagAgentService ragAgentService;
@@ -62,6 +66,14 @@ public class AgentOrchestratorService {
     public AgentExecuteResponse execute(AgentExecuteRequest request) {
         String runId = "RUN-" + UUID.randomUUID();
         List<AgentStepLogDto> steps = new ArrayList<>();
+        log.info("[AgentOrchestrator] 开始执行 runId={} sessionId={} userId={} knowledgeBaseId={} forceHuman={} inputType={} content={}",
+                runId,
+                request == null || request.input() == null ? null : request.input().sessionId(),
+                request == null || request.input() == null ? null : request.input().userId(),
+                request == null || request.input() == null ? null : request.input().knowledgeBaseId(),
+                request != null && request.input() != null && request.input().forceHuman(),
+                request == null || request.input() == null ? null : request.input().inputType(),
+                trim(request == null || request.input() == null ? null : request.input().content(), 200));
 
         int maxSteps = loopProps == null ? 8 : Math.max(1, loopProps.getMaxSteps());
 
@@ -69,18 +81,20 @@ public class AgentOrchestratorService {
         if (request != null && request.input() != null && request.input().sessionId() != null) {
             var activeExpense = expenseFlowService.findActiveCase(request.input().sessionId());
             if (activeExpense.isPresent()) {
+                log.info("[AgentOrchestrator] 命中未完成报账 case，直接续跑 runId={} caseId={} status={}",
+                        runId, activeExpense.get().getCaseId(), activeExpense.get().getStatus());
                 steps.add(ReAct.thought("ROUTER", "检测到该会话存在未完成的报账 case，跳过路由直接继续推进", Map.of(
                         "caseId", activeExpense.get().getCaseId(),
                         "status", activeExpense.get().getStatus()
                 )));
-                RouteResult route = new RouteResult(
+                 RouteResult route = new RouteResult(
                         IntentType.EXPENSE_REIMBURSEMENT,
                         0.9,
                         "Continue expense flow (active case exists).",
-                        List.of(),
+                         List.of(),
                         NextAction.START_EXPENSE_FLOW
                 );
-                AgentOutput out = expenseAgent.start(runId, request.input(), 0.9, route.requiredSlots(), steps, maxSteps);
+                   AgentOutput out = expenseAgent.start(runId, request.input(), 0.9, route.requiredSlots(), steps, maxSteps);
                 return buildAndStore(runId, request, route, out, steps);
             }
         }
@@ -95,6 +109,8 @@ public class AgentOrchestratorService {
                 "runId", runId
         )));
         RouteResult route = routerAgentService.route(request.input());
+        log.info("[AgentOrchestrator] 路由完成 runId={} intent={} nextAction={} confidence={} reason={} requiredSlots={}",
+                runId, route.intent(), route.nextAction(), route.confidence(), route.reason(), route.requiredSlots());
         steps.add(ReAct.observation("ROUTER", "意图识别完成：" + route.intent().name(), Map.of(
                 "intent", route.intent().name(),
                 "confidence", route.confidence(),
@@ -192,14 +208,40 @@ public class AgentOrchestratorService {
                 out.followUpSuggestion(),
                 out.requiredSlots(),
                 out.actions(),
+                findInteractionPayload(out.actions()),
                 frozenSteps
         );
         // MVP：先把 run/step 记录进内存，便于联调与学习验证；后续再切 MySQL 落库。
         try {
             agentRunStore.save(request, response);
         } catch (Exception ignored) {
-            // ignore
+            log.warn("[AgentOrchestrator] 保存 run 记录失败 runId={} error={}", runId, ignored.getMessage());
         }
+        log.info("[AgentOrchestrator] 执行结束 runId={} intent={} nextAction={} confidence={} needHuman={} requiredSlots={} actionsCount={} message={}",
+                runId, response.intent(), response.nextAction(), response.confidence(), response.needHuman(),
+                response.requiredSlots(), response.actions() == null ? 0 : response.actions().size(), trim(response.message(), 240));
         return response;
+    }
+
+    private static Map<String, Object> findInteractionPayload(List<AgentAction> actions) {
+        if (actions == null) {
+            return Map.of();
+        }
+        return actions.stream()
+                .filter(a -> a != null && a.type() == AgentActionType.ASK_CLARIFYING_QUESTION && a.payload() != null)
+                .map(AgentAction::payload)
+                .findFirst()
+                .orElse(Map.of());
+    }
+
+    private static String trim(String text, int maxLen) {
+        if (text == null) {
+            return null;
+        }
+        String value = text.trim();
+        if (value.length() <= maxLen) {
+            return value;
+        }
+        return value.substring(0, maxLen) + "...";
     }
 }

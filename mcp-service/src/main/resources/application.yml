@@ -7,10 +7,16 @@ spring:
   config:
     import: "optional:nacos:${spring.application.name}.${spring.cloud.nacos.config.file-extension}"
   cloud:
+    service-registry:
+      auto-registration:
+        enabled: ${SERVICE_REGISTRY_AUTO_REGISTRATION_ENABLED:false}
     nacos:
       discovery:
+        enabled: ${NACOS_DISCOVERY_ENABLED:false}
+        register-enabled: ${NACOS_DISCOVERY_REGISTER_ENABLED:false}
         server-addr: ${NACOS_SERVER_ADDR:127.0.0.1:8848}
       config:
+        enabled: ${NACOS_CONFIG_ENABLED:false}
         server-addr: ${NACOS_SERVER_ADDR:127.0.0.1:8848}
         file-extension: yaml
         refresh-enabled: true

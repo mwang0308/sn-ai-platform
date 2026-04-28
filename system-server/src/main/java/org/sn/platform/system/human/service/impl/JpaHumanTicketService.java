@@ -5,6 +5,8 @@ import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.List;
 import java.util.UUID;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.sn.platform.system.human.dto.CreateHumanTicketRequest;
 import org.sn.platform.system.human.dto.HumanTicketDto;
 import org.sn.platform.system.human.dto.HumanTicketStatus;
@@ -20,6 +22,7 @@ import org.springframework.transaction.annotation.Transactional;
 public class JpaHumanTicketService implements HumanTicketService {
 
     private static final ZoneId ZONE = ZoneId.systemDefault();
+    private static final Logger log = LoggerFactory.getLogger(JpaHumanTicketService.class);
 
     private final HumanTicketRepository repo;
 
@@ -29,6 +32,7 @@ public class JpaHumanTicketService implements HumanTicketService {
 
     @Override
     public List<HumanTicketDto> listTickets() {
+        log.info("[HumanTicketService] 查询人工工单列表");
         return repo.findTop100ByOrderByCreatedAtDesc().stream().map(this::toDto).toList();
     }
 
@@ -45,7 +49,10 @@ public class JpaHumanTicketService implements HumanTicketService {
         e.setCreatedAt(Instant.now());
         e.setAcceptedAt(null);
         e.setClosedAt(null);
-        return toDto(repo.save(e));
+        HumanTicketDto dto = toDto(repo.save(e));
+        log.info("[HumanTicketService] 工单已创建 ticketId={} sessionId={} userId={} status={}",
+                dto.ticketId(), dto.sessionId(), dto.userId(), dto.status());
+        return dto;
     }
 
     @Override
@@ -55,7 +62,10 @@ public class JpaHumanTicketService implements HumanTicketService {
         e.setStatus(HumanTicketStatus.IN_PROGRESS.name());
         e.setAdvisorName(advisorName);
         e.setAcceptedAt(Instant.now());
-        return toDto(repo.save(e));
+        HumanTicketDto dto = toDto(repo.save(e));
+        log.info("[HumanTicketService] 工单已接单 ticketId={} sessionId={} advisorName={} status={}",
+                dto.ticketId(), dto.sessionId(), dto.advisorName(), dto.status());
+        return dto;
     }
 
     @Override
@@ -67,7 +77,10 @@ public class JpaHumanTicketService implements HumanTicketService {
             e.setAdvisorName(advisorName);
         }
         e.setClosedAt(Instant.now());
-        return toDto(repo.save(e));
+        HumanTicketDto dto = toDto(repo.save(e));
+        log.info("[HumanTicketService] 工单已结单 ticketId={} sessionId={} advisorName={} status={}",
+                dto.ticketId(), dto.sessionId(), dto.advisorName(), dto.status());
+        return dto;
     }
 
     private HumanTicketDto toDto(HumanTicketEntity e) {
@@ -88,4 +101,3 @@ public class JpaHumanTicketService implements HumanTicketService {
         return i == null ? null : LocalDateTime.ofInstant(i, ZONE);
     }
 }
-

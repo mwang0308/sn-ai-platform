@@ -1,6 +1,7 @@
 package org.sn.platform.ai.internal.dto;
 
 import jakarta.validation.constraints.NotBlank;
+import java.util.Map;
 
 /**
  * 统一的聊天输入模型（方案文档 7.2 的 ChatInput）。
@@ -20,6 +21,8 @@ public record ChatInput(
         String knowledgeBaseId,
         /** 链路追踪 ID：用于日志关联与问题排查。 */
         String traceId,
+        /** 前端结构化补参（例如 WebSocket 表单回填 amount/invoice）。 */
+        Map<String, Object> slotValues,
         /** 是否强制转人工：前端按钮/显式指令触发时可置为 true。 */
         boolean forceHuman
 ) {

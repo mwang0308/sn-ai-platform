@@ -2,12 +2,16 @@ package org.sn.platform.chat.gateway.persistence;
 
 import java.time.Instant;
 import java.util.Optional;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.sn.platform.chat.gateway.core.ChatSessionStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 @Service
 public class ConversationLogService {
+
+    private static final Logger log = LoggerFactory.getLogger(ConversationLogService.class);
 
     private final ConversationSessionRepository sessionRepo;
     private final ConversationMessageRepository messageRepo;
@@ -19,21 +23,21 @@ public class ConversationLogService {
 
     @Transactional
     public void ensureSession(String sessionId, String userId, String knowledgeBaseId, ChatSessionStatus status) {
-        ConversationSessionEntity s = sessionRepo.findById(sessionId).orElseGet(() -> {
-            ConversationSessionEntity e = new ConversationSessionEntity();
-            e.setSessionId(sessionId);
-            e.setCreatedAt(Instant.now());
-            return e;
-        });
-        if (userId != null && !userId.isBlank()) {
-            s.setUserId(userId);
+        if (sessionId == null || sessionId.isBlank()) {
+            return;
         }
-        if (knowledgeBaseId != null && !knowledgeBaseId.isBlank()) {
-            s.setKnowledgeBaseId(knowledgeBaseId);
-        }
-        s.setStatus(status == null ? ChatSessionStatus.ACTIVE.name() : status.name());
-        s.setUpdatedAt(Instant.now());
-        sessionRepo.save(s);
+        Instant now = Instant.now();
+        sessionRepo.upsertSession(
+                sessionId.trim(),
+                blankToNull(userId),
+                blankToNull(knowledgeBaseId),
+                status == null ? ChatSessionStatus.ACTIVE.name() : status.name(),
+                now,
+                now
+        );
+        log.info("[ConversationLogService] 会话已确保存在 sessionId={} userId={} knowledgeBaseId={} status={}",
+                sessionId.trim(), blankToNull(userId), blankToNull(knowledgeBaseId),
+                status == null ? ChatSessionStatus.ACTIVE.name() : status.name());
     }
 
     @Transactional
@@ -42,6 +46,7 @@ public class ConversationLogService {
             s.setStatus(status == null ? ChatSessionStatus.ACTIVE.name() : status.name());
             s.setUpdatedAt(Instant.now());
             sessionRepo.save(s);
+            log.info("[ConversationLogService] 会话状态更新 sessionId={} status={}", sessionId, s.getStatus());
         });
     }
 
@@ -84,5 +89,26 @@ public class ConversationLogService {
         m.setConfidence(confidence);
         m.setCreatedAt(Instant.now());
         messageRepo.save(m);
+        log.info("[ConversationLogService] 消息已落库 sessionId={} role={} sender={} intent={} ticketId={} confidence={} content={}",
+                sessionId.trim(), m.getRole(), sender, intent, ticketId, confidence, trim(content, 200));
+    }
+
+    private static String blankToNull(String value) {
+        if (value == null) {
+            return null;
+        }
+        String trimmed = value.trim();
+        return trimmed.isEmpty() ? null : trimmed;
+    }
+
+    private static String trim(String text, int maxLen) {
+        if (text == null) {
+            return null;
+        }
+        String value = text.trim();
+        if (value.length() <= maxLen) {
+            return value;
+        }
+        return value.substring(0, maxLen) + "...";
     }
 }
