@@ -1,0 +1,99 @@
+[INFO] Scanning for projects...
+[INFO] 
+[INFO] -------------------------< org.sn:mcp-service >-------------------------
+[INFO] Building mcp-service 1.0-SNAPSHOT
+[INFO]   from pom.xml
+[INFO] --------------------------------[ jar ]---------------------------------
+[INFO] 
+[INFO] >>> spring-boot:3.3.5:run (default-cli) > test-compile @ mcp-service >>>
+[INFO] 
+[INFO] --- resources:3.3.1:resources (default-resources) @ mcp-service ---
+[INFO] Copying 1 resource from src\main\resources to target\classes
+[INFO] Copying 0 resource from src\main\resources to target\classes
+[INFO] 
+[INFO] --- compiler:3.13.0:compile (default-compile) @ mcp-service ---
+[INFO] Nothing to compile - all classes are up to date.
+[INFO] 
+[INFO] --- resources:3.3.1:testResources (default-testResources) @ mcp-service ---
+[INFO] skip non existing resourceDirectory F:\Idea\IdeaProject\sn-ai-platform\mcp-service\src\test\resources
+[INFO] 
+[INFO] --- compiler:3.13.0:testCompile (default-testCompile) @ mcp-service ---
+[INFO] No sources to compile
+[INFO] 
+[INFO] <<< spring-boot:3.3.5:run (default-cli) < test-compile @ mcp-service <<<
+[INFO] 
+[INFO] 
+[INFO] --- spring-boot:3.3.5:run (default-cli) @ mcp-service ---
+[INFO] Attaching agents: []
+2026-04-28T13:01:29.408+08:00  INFO 25268 --- [mcp-service] [           main] c.a.nacos.client.logging.NacosLogging    : Nacos Logging Adapter Builder: com.alibaba.nacos.logger.adapter.logback12.LogbackNacosLoggingAdapterBuilder
+2026-04-28T13:01:29.417+08:00  INFO 25268 --- [mcp-service] [           main] c.a.nacos.client.logging.NacosLogging    : Nacos Logging Adapter Builder: com.alibaba.nacos.logger.adapter.logback14.LogbackNacosLoggingAdapterBuilder
+2026-04-28T13:01:29.417+08:00  INFO 25268 --- [mcp-service] [           main] c.a.nacos.client.logging.NacosLogging    : Nacos Logging Adapter: com.alibaba.nacos.logger.adapter.logback14.LogbackNacosLoggingAdapter match ch.qos.logback.classic.Logger success.
+2026-04-28T13:01:29.421+08:00  INFO 25268 --- [mcp-service] [           main] c.a.nacos.client.logging.NacosLogging    : Nacos Logging Adapter Builder: com.alibaba.nacos.logger.adapter.log4j2.Log4j2NacosLoggingAdapterBuilder
+
+  .   ____          _            __ _ _
+ /\\ / ___'_ __ _ _(_)_ __  __ _ \ \ \ \
+( ( )\___ | '_ | '_| | '_ \/ _` | \ \ \ \
+ \\/  ___)| |_)| | | | | || (_| |  ) ) ) )
+  '  |____| .__|_| |_|_| |_\__, | / / / /
+ =========|_|==============|___/=/_/_/_/
+
+ :: Spring Boot ::                (v3.3.5)
+
+2026-04-28T13:01:29.536+08:00  INFO 25268 --- [mcp-service] [           main] o.sn.mcp.service.McpServiceApplication   : Starting McpServiceApplication using Java 21.0.10 with PID 25268 (F:\Idea\IdeaProject\sn-ai-platform\mcp-service\target\classes started by Administrator in F:\Idea\IdeaProject\sn-ai-platform\mcp-service)
+2026-04-28T13:01:29.537+08:00  INFO 25268 --- [mcp-service] [           main] o.sn.mcp.service.McpServiceApplication   : No active profile set, falling back to 1 default profile: "default"
+2026-04-28T13:01:29.909+08:00  INFO 25268 --- [mcp-service] [           main] o.s.cloud.context.scope.GenericScope     : BeanFactory id=66e102cb-a61a-352b-b111-20d5231e6d87
+2026-04-28T13:01:29.931+08:00  WARN 25268 --- [mcp-service] [           main] trationDelegate$BeanPostProcessorChecker : Bean 'org.springframework.ai.mcp.server.common.autoconfigure.annotations.McpServerAnnotationScannerAutoConfiguration' of type [org.springframework.ai.mcp.server.common.autoconfigure.annotations.McpServerAnnotationScannerAutoConfiguration] is not eligible for getting processed by all BeanPostProcessors (for example: not eligible for auto-proxying). Is this bean getting eagerly injected/applied to a currently created BeanPostProcessor [serverAnnotatedMethodBeanPostProcessor]? Check the corresponding BeanPostProcessor declaration and its dependencies/advisors. If this bean does not have to be post-processed, declare it with ROLE_INFRASTRUCTURE.
+2026-04-28T13:01:29.931+08:00  WARN 25268 --- [mcp-service] [           main] trationDelegate$BeanPostProcessorChecker : Bean 'serverAnnotatedBeanRegistry' of type [org.springframework.ai.mcp.server.common.autoconfigure.annotations.McpServerAnnotationScannerAutoConfiguration$ServerMcpAnnotatedBeans] is not eligible for getting processed by all BeanPostProcessors (for example: not eligible for auto-proxying). Is this bean getting eagerly injected/applied to a currently created BeanPostProcessor [serverAnnotatedMethodBeanPostProcessor]? Check the corresponding BeanPostProcessor declaration and its dependencies/advisors. If this bean does not have to be post-processed, declare it with ROLE_INFRASTRUCTURE.
+2026-04-28T13:01:29.934+08:00  WARN 25268 --- [mcp-service] [           main] trationDelegate$BeanPostProcessorChecker : Bean 'org.springframework.cloud.commons.config.CommonsConfigAutoConfiguration' of type [org.springframework.cloud.commons.config.CommonsConfigAutoConfiguration] is not eligible for getting processed by all BeanPostProcessors (for example: not eligible for auto-proxying). Is this bean getting eagerly injected/applied to a currently created BeanPostProcessor [serverAnnotatedMethodBeanPostProcessor]? Check the corresponding BeanPostProcessor declaration and its dependencies/advisors. If this bean does not have to be post-processed, declare it with ROLE_INFRASTRUCTURE.
+2026-04-28T13:01:29.935+08:00  WARN 25268 --- [mcp-service] [           main] trationDelegate$BeanPostProcessorChecker : Bean 'org.springframework.cloud.client.loadbalancer.LoadBalancerDefaultMappingsProviderAutoConfiguration' of type [org.springframework.cloud.client.loadbalancer.LoadBalancerDefaultMappingsProviderAutoConfiguration] is not eligible for getting processed by all BeanPostProcessors (for example: not eligible for auto-proxying). Is this bean getting eagerly injected/applied to a currently created BeanPostProcessor [serverAnnotatedMethodBeanPostProcessor]? Check the corresponding BeanPostProcessor declaration and its dependencies/advisors. If this bean does not have to be post-processed, declare it with ROLE_INFRASTRUCTURE.
+2026-04-28T13:01:29.935+08:00  WARN 25268 --- [mcp-service] [           main] trationDelegate$BeanPostProcessorChecker : Bean 'loadBalancerClientsDefaultsMappingsProvider' of type [org.springframework.cloud.client.loadbalancer.LoadBalancerDefaultMappingsProviderAutoConfiguration$$Lambda/0x000001f6c8342c50] is not eligible for getting processed by all BeanPostProcessors (for example: not eligible for auto-proxying). Is this bean getting eagerly injected/applied to a currently created BeanPostProcessor [serverAnnotatedMethodBeanPostProcessor]? Check the corresponding BeanPostProcessor declaration and its dependencies/advisors. If this bean does not have to be post-processed, declare it with ROLE_INFRASTRUCTURE.
+2026-04-28T13:01:29.936+08:00  WARN 25268 --- [mcp-service] [           main] trationDelegate$BeanPostProcessorChecker : Bean 'defaultsBindHandlerAdvisor' of type [org.springframework.cloud.commons.config.DefaultsBindHandlerAdvisor] is not eligible for getting processed by all BeanPostProcessors (for example: not eligible for auto-proxying). Is this bean getting eagerly injected/applied to a currently created BeanPostProcessor [serverAnnotatedMethodBeanPostProcessor]? Check the corresponding BeanPostProcessor declaration and its dependencies/advisors. If this bean does not have to be post-processed, declare it with ROLE_INFRASTRUCTURE.
+2026-04-28T13:01:29.939+08:00  WARN 25268 --- [mcp-service] [           main] trationDelegate$BeanPostProcessorChecker : Bean 'spring.ai.mcp.server.annotation-scanner-org.springframework.ai.mcp.server.common.autoconfigure.annotations.McpServerAnnotationScannerProperties' of type [org.springframework.ai.mcp.server.common.autoconfigure.annotations.McpServerAnnotationScannerProperties] is not eligible for getting processed by all BeanPostProcessors (for example: not eligible for auto-proxying). Is this bean getting eagerly injected/applied to a currently created BeanPostProcessor [serverAnnotatedMethodBeanPostProcessor]? Check the corresponding BeanPostProcessor declaration and its dependencies/advisors. If this bean does not have to be post-processed, declare it with ROLE_INFRASTRUCTURE.
+2026-04-28T13:01:30.059+08:00  INFO 25268 --- [mcp-service] [           main] o.s.b.w.embedded.tomcat.TomcatWebServer  : Tomcat initialized with port 7775 (http)
+2026-04-28T13:01:30.067+08:00  INFO 25268 --- [mcp-service] [           main] o.apache.catalina.core.StandardService   : Starting service [Tomcat]
+2026-04-28T13:01:30.067+08:00  INFO 25268 --- [mcp-service] [           main] o.apache.catalina.core.StandardEngine    : Starting Servlet engine: [Apache Tomcat/10.1.31]
+2026-04-28T13:01:30.098+08:00  INFO 25268 --- [mcp-service] [           main] o.a.c.c.C.[Tomcat].[localhost].[/]       : Initializing Spring embedded WebApplicationContext
+2026-04-28T13:01:30.099+08:00  INFO 25268 --- [mcp-service] [           main] w.s.c.ServletWebServerApplicationContext : Root WebApplicationContext: initialization completed in 537 ms
+2026-04-28T13:01:30.391+08:00  WARN 25268 --- [mcp-service] [           main] o.s.m.provider.tool.SyncMcpToolProvider  : No tool methods found in the provided tool objects: []
+2026-04-28T13:01:30.397+08:00  INFO 25268 --- [mcp-service] [           main] o.s.a.m.s.c.a.McpServerAutoConfiguration : Enable tools capabilities, notification: true
+2026-04-28T13:01:30.397+08:00  INFO 25268 --- [mcp-service] [           main] o.s.a.m.s.c.a.McpServerAutoConfiguration : Registered tools: 5
+2026-04-28T13:01:30.398+08:00  INFO 25268 --- [mcp-service] [           main] o.s.a.m.s.c.a.McpServerAutoConfiguration : Enable resources capabilities, notification: true
+2026-04-28T13:01:30.398+08:00  INFO 25268 --- [mcp-service] [           main] o.s.a.m.s.c.a.McpServerAutoConfiguration : Enable resources templates capabilities, notification: true
+2026-04-28T13:01:30.399+08:00  INFO 25268 --- [mcp-service] [           main] o.s.a.m.s.c.a.McpServerAutoConfiguration : Enable prompts capabilities, notification: true
+2026-04-28T13:01:30.399+08:00  INFO 25268 --- [mcp-service] [           main] o.s.a.m.s.c.a.McpServerAutoConfiguration : Enable completions capabilities
+2026-04-28T13:01:30.486+08:00  INFO 25268 --- [mcp-service] [           main] o.s.b.w.embedded.tomcat.TomcatWebServer  : Tomcat started on port 7775 (http) with context path '/'
+2026-04-28T13:01:30.494+08:00  INFO 25268 --- [mcp-service] [           main] o.sn.mcp.service.McpServiceApplication   : Started McpServiceApplication in 1.302 seconds (process running for 1.485)
+2026-04-28T13:01:30.496+08:00  INFO 25268 --- [mcp-service] [           main] o.s.m.s.c.McpToolDebugConfiguration      : 检测到 ToolCallbackProvider 数量=1
+2026-04-28T13:01:30.504+08:00  INFO 25268 --- [mcp-service] [           main] o.s.m.s.c.McpToolDebugConfiguration      : 当前 Provider 类型=org.springframework.ai.tool.method.MethodToolCallbackProvider，注册工具数量=5
+2026-04-28T13:01:30.505+08:00  INFO 25268 --- [mcp-service] [           main] o.s.m.s.c.McpToolDebugConfiguration      : 已注册 MCP 工具：名称=add，描述=把两个整数相加并返回结果
+2026-04-28T13:01:30.505+08:00  INFO 25268 --- [mcp-service] [           main] o.s.m.s.c.McpToolDebugConfiguration      : 已注册 MCP 工具：名称=now，描述=返回当前服务端时间，格式为 yyyy-MM-dd HH:mm:ss
+2026-04-28T13:01:30.505+08:00  INFO 25268 --- [mcp-service] [           main] o.s.m.s.c.McpToolDebugConfiguration      : 已注册 MCP 工具：名称=echo，描述=原样返回输入的文本
+2026-04-28T13:01:30.505+08:00  INFO 25268 --- [mcp-service] [           main] o.s.m.s.c.McpToolDebugConfiguration      : 已注册 MCP 工具：名称=expense_create，描述=创建报销单，返回模拟的报销单提交结果
+2026-04-28T13:01:30.505+08:00  INFO 25268 --- [mcp-service] [           main] o.s.m.s.c.McpToolDebugConfiguration      : 已注册 MCP 工具：名称=expense_invoice_parse，描述=解析报账发票内容，返回模拟的发票识别结果
+2026-04-28T13:01:57.699+08:00  INFO 25268 --- [mcp-service] [nio-7775-exec-1] o.a.c.c.C.[Tomcat].[localhost].[/]       : Initializing Spring DispatcherServlet 'dispatcherServlet'
+2026-04-28T13:01:57.699+08:00  INFO 25268 --- [mcp-service] [nio-7775-exec-1] o.s.web.servlet.DispatcherServlet        : Initializing Servlet 'dispatcherServlet'
+2026-04-28T13:01:57.700+08:00  INFO 25268 --- [mcp-service] [nio-7775-exec-1] o.s.web.servlet.DispatcherServlet        : Completed initialization in 1 ms
+2026-04-28T13:01:57.799+08:00  INFO 25268 --- [mcp-service] [nio-7775-exec-2] i.m.server.McpAsyncServer                : Client initialize request - Protocol: 2024-11-05, Capabilities: ClientCapabilities[experimental=null, roots=null, sampling=null, elicitation=null], Info: Implementation[name=agent-collab-demo-interactive-client - demo-server, title=demo-server, version=1.0.0]
+2026-04-28T13:01:58.009+08:00  INFO 25268 --- [mcp-service] [nio-7775-exec-5] o.sn.mcp.service.tool.ExpenseMcpTools    : [mcp-tool] 开始执行 expense_create，caseId=CASE-DEMO-001 sessionId=SESSION-60E564BA userId=U1001 amount=100.50
+2026-04-28T13:01:58.010+08:00  INFO 25268 --- [mcp-service] [nio-7775-exec-5] o.sn.mcp.service.tool.ExpenseMcpTools    : [mcp-tool] expense_create 执行完成，返回结果={"caseId":"CASE-DEMO-001","sessionId":"SESSION-60E564BA","userId":"U1001","expenseId":"EXP-8959792A","amount":"100.50","contentPreview":"培训费报销-LLM工具补参演示","submittedAt":"2026-04-28 13:01:58","status":"SUBMITTED"}
+Java HotSpot(TM) 64-Bit Server VM warning: Sharing is only supported for boot loader classes because bootstrap classpath has been appended
+WARNING: A Java agent has been loaded dynamically (D:\Program Files (x86)\360\360Safe\safemon\qhjwsp\bin\qhjwsp-agent-1.0.3.jar)
+WARNING: If a serviceability tool is in use, please run with -XX:+EnableDynamicAgentLoading to hide this warning
+WARNING: If a serviceability tool is not in use, please run with -Djdk.instrument.traceUsage for more information
+WARNING: Dynamic loading of agents will be disallowed by default in a future release
+2026-04-28T13:09:19.605+08:00  INFO 25268 --- [mcp-service] [nio-7775-exec-8] i.m.server.McpAsyncServer                : Client initialize request - Protocol: 2024-11-05, Capabilities: ClientCapabilities[experimental=null, roots=null, sampling=null, elicitation=null], Info: Implementation[name=agent-collab-demo-langgraph-client - demo-server, title=demo-server, version=1.0.0]
+2026-04-28T13:09:19.849+08:00  INFO 25268 --- [mcp-service] [nio-7775-exec-1] o.sn.mcp.service.tool.ExpenseMcpTools    : [mcp-tool] 开始执行 expense_create，caseId=CASE-LG4J-001 sessionId=SESSION-ECF8724F userId=U1001 amount=256.80
+2026-04-28T13:09:19.849+08:00  INFO 25268 --- [mcp-service] [nio-7775-exec-1] o.sn.mcp.service.tool.ExpenseMcpTools    : [mcp-tool] expense_create 执行完成，返回结果={"caseId":"CASE-LG4J-001","sessionId":"SESSION-ECF8724F","userId":"U1001","expenseId":"EXP-531A56EB","amount":"256.80","contentPreview":"LangGraph4j 补参恢复演示","submittedAt":"2026-04-28 13:09:19","status":"SUBMITTED"}
+[INFO] ------------------------------------------------------------------------
+[INFO] BUILD FAILURE
+[INFO] ------------------------------------------------------------------------
+[INFO] Total time:  13:16 min
+[INFO] Finished at: 2026-04-28T13:14:43+08:00
+[INFO] ------------------------------------------------------------------------
+[ERROR] Failed to execute goal org.springframework.boot:spring-boot-maven-plugin:3.3.5:run (default-cli) on project mcp-service: Process terminated with exit code: -1 -> [Help 1]
+[ERROR] 
+[ERROR] To see the full stack trace of the errors, re-run Maven with the -e switch.
+[ERROR] Re-run Maven using the -X switch to enable full debug logging.
+[ERROR] 
+[ERROR] For more information about the errors and possible solutions, please read the following articles:
+[ERROR] [Help 1] http://cwiki.apache.org/confluence/display/MAVEN/MojoExecutionException
