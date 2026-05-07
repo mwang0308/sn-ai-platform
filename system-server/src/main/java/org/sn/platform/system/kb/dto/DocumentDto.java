@@ -7,6 +7,7 @@ public record DocumentDto(
         String documentId,
         String directoryId,
         String fileName,
+        String fileFetchUrl,
         String status,
         String chunkRuleType,
         Map<String, Integer> chunkConfig,

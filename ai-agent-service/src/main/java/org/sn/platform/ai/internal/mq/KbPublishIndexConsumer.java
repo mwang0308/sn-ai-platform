@@ -25,6 +25,18 @@ public class KbPublishIndexConsumer {
 
     @RabbitListener(queues = KbPublishMqConstants.QUEUE)
     public void consume(KbPublishIndexMessage message) {
+        int segmentCount = message.segments() == null ? 0 : message.segments().size();
+        int chunkCount = message.chunks() == null ? 0 : message.chunks().size();
+        log.info("[知识发布索引消费] 收到知识发布消息 queue={} knowledgeBaseId={} directoryId={} documentId={} documentName={} publishVersion={} chunkRuleType={} segments={} chunks={}",
+                KbPublishMqConstants.QUEUE,
+                message.knowledgeBaseId(),
+                message.directoryId(),
+                message.documentId(),
+                message.documentName(),
+                message.publishVersion(),
+                message.chunkRuleType(),
+                segmentCount,
+                chunkCount);
         PublishTaskIndexResponse response = vectorIndexService.indexPublishTask(
                 new PublishTaskIndexRequest(
                         message.knowledgeBaseId(),
@@ -37,7 +49,7 @@ public class KbPublishIndexConsumer {
                         message.segments() == null ? List.of() : message.segments().stream()
                                 .map(segment -> segment.content())
                                 .toList(),
-                        message.chunks().stream()
+                        message.chunks() == null ? List.of() : message.chunks().stream()
                                 .map(chunk -> new IndexChunkDto(
                                         chunk.chunkId(),
                                         chunk.chunkText(),
@@ -52,7 +64,7 @@ public class KbPublishIndexConsumer {
         );
 
         log.info(
-                "Indexed publish message. kbId={}, documentId={}, publishVersion={}, indexedCount={}, status={}",
+                "[知识发布索引消费] 知识发布索引完成 knowledgeBaseId={} documentId={} publishVersion={} indexedCount={} status={}",
                 message.knowledgeBaseId(),
                 message.documentId(),
                 message.publishVersion(),

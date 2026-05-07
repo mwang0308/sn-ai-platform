@@ -32,6 +32,12 @@ public class KbDocumentFileEntity {
     @Column(name = "sha256", length = 64)
     private String sha256;
 
+    @Column(name = "storage_bucket", length = 128)
+    private String storageBucket;
+
+    @Column(name = "storage_object_key", length = 512)
+    private String storageObjectKey;
+
     @Lob
     @Column(name = "content", columnDefinition = "LONGBLOB")
     private byte[] content;
@@ -96,6 +102,22 @@ public class KbDocumentFileEntity {
 
     public void setContent(byte[] content) {
         this.content = content;
+    }
+
+    public String getStorageBucket() {
+        return storageBucket;
+    }
+
+    public void setStorageBucket(String storageBucket) {
+        this.storageBucket = storageBucket;
+    }
+
+    public String getStorageObjectKey() {
+        return storageObjectKey;
+    }
+
+    public void setStorageObjectKey(String storageObjectKey) {
+        this.storageObjectKey = storageObjectKey;
     }
 
     public Instant getCreatedAt() {

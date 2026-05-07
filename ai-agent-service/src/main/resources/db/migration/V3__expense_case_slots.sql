@@ -9,7 +9,7 @@ SET @col_exists := (
 );
 SET @stmt := IF(
     @col_exists = 0,
-    'ALTER TABLE expense_case ADD COLUMN claimed_amount DECIMAL(12,2) NULL COMMENT ''用户申报金额'' AFTER status',
+    'ALTER TABLE expense_case ADD COLUMN claimed_amount DECIMAL(12,2) NULL COMMENT ''用户申报金额''',
     'DO 0'
 );
 PREPARE s FROM @stmt;
@@ -25,7 +25,7 @@ SET @col_exists := (
 );
 SET @stmt := IF(
     @col_exists = 0,
-    'ALTER TABLE expense_case ADD COLUMN invoice_provided TINYINT(1) NULL COMMENT ''是否已提供发票线索'' AFTER claimed_amount',
+    'ALTER TABLE expense_case ADD COLUMN invoice_provided TINYINT(1) NULL COMMENT ''是否已提供发票线索''',
     'DO 0'
 );
 PREPARE s FROM @stmt;
@@ -41,7 +41,7 @@ SET @col_exists := (
 );
 SET @stmt := IF(
     @col_exists = 0,
-    'ALTER TABLE expense_case ADD COLUMN last_user_content VARCHAR(2000) NULL COMMENT ''最近一次用户输入'' AFTER invoice_provided',
+    'ALTER TABLE expense_case ADD COLUMN last_user_content VARCHAR(2000) NULL COMMENT ''最近一次用户输入''',
     'DO 0'
 );
 PREPARE s FROM @stmt;

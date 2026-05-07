@@ -11,6 +11,7 @@ import org.sn.platform.system.kb.dto.UpdateDirectoryRequest;
 import org.sn.platform.system.kb.dto.DocumentSaveRequest;
 import org.sn.platform.system.kb.dto.DocumentSaveResponse;
 import org.sn.platform.system.kb.dto.DocumentDto;
+import org.sn.platform.system.kb.dto.DocumentFilePayload;
 import org.sn.platform.system.kb.dto.DocumentSegmentDto;
 import org.sn.platform.system.kb.dto.DocumentUploadRequest;
 import org.sn.platform.system.kb.dto.DocumentUploadResponse;
@@ -24,7 +25,10 @@ import org.sn.platform.system.kb.service.KnowledgeAdminService;
 import jakarta.validation.Valid;
 import java.util.List;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.ContentDisposition;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -151,6 +155,22 @@ public class KnowledgeAdminController {
     @GetMapping("/documents/{documentId}")
     public DocumentDto getDocument(@PathVariable String documentId) {
         return knowledgeAdminService.getDocument(documentId);
+    }
+
+    @GetMapping("/documents/{documentId}/file")
+    public ResponseEntity<byte[]> getDocumentFile(@PathVariable String documentId) {
+        DocumentFilePayload payload = knowledgeAdminService.loadDocumentFile(documentId);
+        MediaType mediaType = MediaType.APPLICATION_OCTET_STREAM;
+        if (payload.contentType() != null && !payload.contentType().isBlank()) {
+            mediaType = MediaType.parseMediaType(payload.contentType());
+        }
+        return ResponseEntity.ok()
+                .contentType(mediaType)
+                .header(
+                        HttpHeaders.CONTENT_DISPOSITION,
+                        ContentDisposition.attachment().filename(payload.fileName()).build().toString()
+                )
+                .body(payload.content());
     }
 
     @DeleteMapping("/documents/{documentId}")

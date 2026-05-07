@@ -27,21 +27,23 @@ public class ExpenseMcpTools {
             String caseId,
             String sessionId,
             String userId,
-            String hint,
-            String content,
+            String costCenter,
+            String imageInfo,
+            String expenseContent,
             String amountHint
     ) {
-        log.info("[mcp-tool] 开始执行 expense_invoice_parse，caseId={} sessionId={} userId={} hint={} amountHint={}",
-                caseId, sessionId, userId, hint, amountHint);
+        log.info("[mcp-tool] 开始执行 expense_invoice_parse，caseId={} sessionId={} userId={} costCenter={} amountHint={}",
+                caseId, sessionId, userId, costCenter, amountHint);
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("caseId", caseId);
         result.put("sessionId", sessionId);
         result.put("userId", userId);
+        result.put("costCenter", costCenter);
         result.put("invoiceNo", "INV-" + UUID.randomUUID().toString().substring(0, 6).toUpperCase());
         result.put("invoiceType", "TRAINING_MOCK");
         result.put("amountGuess", amountHint);
-        result.put("hint", hint);
-        result.put("contentPreview", preview(content));
+        result.put("imageInfoPreview", preview(imageInfo));
+        result.put("expenseContentPreview", preview(expenseContent));
         result.put("parsedAt", LocalDateTime.now().format(DATETIME_FORMATTER));
         result.put("status", "PARSED");
         String response = toJson(result);
@@ -54,17 +56,21 @@ public class ExpenseMcpTools {
             String caseId,
             String sessionId,
             String userId,
+            String costCenter,
             String amount,
+            String imageInfo,
             String content
     ) {
-        log.info("[mcp-tool] 开始执行 expense_create，caseId={} sessionId={} userId={} amount={}",
-                caseId, sessionId, userId, amount);
+        log.info("[mcp-tool] 开始执行 expense_create，caseId={} sessionId={} userId={} costCenter={} amount={}",
+                caseId, sessionId, userId, costCenter, amount);
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("caseId", caseId);
         result.put("sessionId", sessionId);
         result.put("userId", userId);
+        result.put("costCenter", costCenter);
         result.put("expenseId", "EXP-" + UUID.randomUUID().toString().substring(0, 8).toUpperCase());
         result.put("amount", amount);
+        result.put("imageInfoPreview", preview(imageInfo));
         result.put("contentPreview", preview(content));
         result.put("submittedAt", LocalDateTime.now().format(DATETIME_FORMATTER));
         result.put("status", "SUBMITTED");

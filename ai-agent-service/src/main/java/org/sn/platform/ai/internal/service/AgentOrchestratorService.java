@@ -5,6 +5,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.Set;
+import java.util.regex.Pattern;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.sn.platform.ai.internal.agent.AgentOutput;
@@ -33,6 +35,14 @@ import org.springframework.stereotype.Service;
 public class AgentOrchestratorService {
 
     private static final Logger log = LoggerFactory.getLogger(AgentOrchestratorService.class);
+    private static final Pattern AMOUNT_ONLY_PATTERN = Pattern.compile("^[0-9]+(?:\\.[0-9]{1,2})?$");
+    private static final Set<String> EXPENSE_RESUME_PHRASES = Set.of(
+            "继续", "接着", "上次", "刚才", "上一笔", "上一个"
+    );
+    private static final Set<String> EXPENSE_DOMAIN_TERMS = Set.of(
+            "报账", "报销", "发票", "成本中心", "影像", "金额", "费用", "报销单"
+    );
+    private static final Pattern COST_CENTER_PATTERN = Pattern.compile("(?i)\\bcc\\s*[-_]?[a-z0-9]+\\b");
 
     private final RouterAgentService routerAgentService;
     private final RagAgentService ragAgentService;
@@ -77,15 +87,20 @@ public class AgentOrchestratorService {
 
         int maxSteps = loopProps == null ? 8 : Math.max(1, loopProps.getMaxSteps());
 
-        // 如果该会话已经进入报账流程（未完成），则强制走 EXPENSE 分支（多轮推进的核心）。
-        if (request != null && request.input() != null && request.input().sessionId() != null) {
-            var activeExpense = expenseFlowService.findActiveCase(request.input().sessionId());
-            if (activeExpense.isPresent()) {
-                log.info("[AgentOrchestrator] 命中未完成报账 case，直接续跑 runId={} caseId={} status={}",
-                        runId, activeExpense.get().getCaseId(), activeExpense.get().getStatus());
+        // 如果当前会话或该用户存在未完成报账 case，并且输入看起来像在续接流程，则直接走 EXPENSE 分支。
+        if (request != null && request.input() != null) {
+            var activeExpense = expenseFlowService.findActiveCase(request.input().sessionId(), request.input().userId());
+            if (activeExpense.isPresent() && shouldResumeExpenseFlow(request.input(), activeExpense.get())) {
+                // 命中“同一用户的未完成报账 case”且当前输入像是在补参/续问，
+                // 则跳过常规路由，直接回到报账图继续 interrupt/resume。
+                log.info("[AgentOrchestrator] 命中未完成报账 case，直接续跑 runId={} caseId={} status={} inputSessionId={} caseSessionId={}",
+                        runId, activeExpense.get().getCaseId(), activeExpense.get().getStatus(),
+                        request.input().sessionId(), activeExpense.get().getSessionId());
                 steps.add(ReAct.thought("ROUTER", "检测到该会话存在未完成的报账 case，跳过路由直接继续推进", Map.of(
                         "caseId", activeExpense.get().getCaseId(),
-                        "status", activeExpense.get().getStatus()
+                        "status", activeExpense.get().getStatus(),
+                        "inputSessionId", request.input().sessionId(),
+                        "caseSessionId", activeExpense.get().getSessionId()
                 )));
                  RouteResult route = new RouteResult(
                         IntentType.EXPENSE_REIMBURSEMENT,
@@ -177,6 +192,49 @@ public class AgentOrchestratorService {
         }
 
         return buildAndStore(runId, request, route, out, steps);
+    }
+
+    private boolean shouldResumeExpenseFlow(org.sn.platform.ai.internal.dto.ChatInput input, org.sn.platform.ai.internal.persistence.ExpenseCaseEntity activeExpense) {
+        if (input == null || activeExpense == null) {
+            return false;
+        }
+        if (input.sessionId() != null && input.sessionId().equals(activeExpense.getSessionId())) {
+            return true;
+        }
+        if (input.slotValues() != null && !input.slotValues().isEmpty()) {
+            return true;
+        }
+        if ("form".equalsIgnoreCase(input.inputType())) {
+            return true;
+        }
+        String text = input.content() == null ? "" : input.content().trim().toLowerCase();
+        if (text.isBlank()) {
+            return false;
+        }
+        int signalScore = 0;
+        if (matchesAnyPhrase(text, EXPENSE_RESUME_PHRASES)) {
+            signalScore += 2;
+        }
+        if (matchesAnyPhrase(text, EXPENSE_DOMAIN_TERMS)) {
+            signalScore += 2;
+        }
+        if (AMOUNT_ONLY_PATTERN.matcher(text).matches()) {
+            signalScore += 2;
+        }
+        if (COST_CENTER_PATTERN.matcher(text).find()) {
+            signalScore += 2;
+        }
+        if (activeExpense.getStatus() != null && !"COLLECTING".equalsIgnoreCase(activeExpense.getStatus())) {
+            signalScore += 1;
+        }
+        return signalScore >= 2;
+    }
+
+    private boolean matchesAnyPhrase(String text, Set<String> phrases) {
+        if (text == null || text.isBlank() || phrases == null || phrases.isEmpty()) {
+            return false;
+        }
+        return phrases.stream().anyMatch(text::contains);
     }
 
     private AgentExecuteResponse buildAndStore(String runId, AgentExecuteRequest request, RouteResult route, AgentOutput out, List<AgentStepLogDto> steps) {

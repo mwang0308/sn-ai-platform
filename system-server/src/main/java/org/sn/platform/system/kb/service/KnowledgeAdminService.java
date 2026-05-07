@@ -9,6 +9,7 @@ import org.sn.platform.system.kb.dto.DocumentPublishResponse;
 import org.sn.platform.system.kb.dto.DocumentSaveRequest;
 import org.sn.platform.system.kb.dto.DocumentSaveResponse;
 import org.sn.platform.system.kb.dto.DocumentDto;
+import org.sn.platform.system.kb.dto.DocumentFilePayload;
 import org.sn.platform.system.kb.dto.DocumentSegmentDto;
 import org.sn.platform.system.kb.dto.PreviewBlockDto;
 import org.sn.platform.system.kb.dto.DocumentUploadRequest;
@@ -61,6 +62,8 @@ public interface KnowledgeAdminService {
     List<DocumentDto> listDocuments(String directoryId);
 
     DocumentDto getDocument(String documentId);
+
+    DocumentFilePayload loadDocumentFile(String documentId);
 
     void deleteDocument(String documentId);
 

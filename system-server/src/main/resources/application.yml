@@ -30,7 +30,7 @@ spring:
   sql:
     init:
       mode: always
-      schema-locations: classpath:db/migration/V1__init.sql,classpath:db/migration/V2__audit_columns.sql,classpath:db/migration/V3__kb_chunk_front_index_columns.sql
+      schema-locations: classpath:db/migration/V1__init.sql,classpath:db/migration/V2__audit_columns.sql,classpath:db/migration/V3__kb_chunk_front_index_columns.sql,classpath:db/migration/V4__kb_document_file_minio_columns.sql
 
 server:
   port: 7771
@@ -44,3 +44,9 @@ management:
 sn:
   ai-agent:
     index-base-url: ${SN_AI_AGENT_INDEX_BASE_URL:http://127.0.0.1:7773}
+  minio:
+    endpoint: ${SN_MINIO_ENDPOINT:http://127.0.0.1:9900}
+    access-key: ${SN_MINIO_ACCESS_KEY:minio}
+    secret-key: ${SN_MINIO_SECRET_KEY:minio1234}
+    bucket: ${SN_MINIO_BUCKET:sn-ai-platform}
+    base-path: ${SN_MINIO_BASE_PATH:knowledge}

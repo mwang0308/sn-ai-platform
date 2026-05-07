@@ -37,32 +37,50 @@ import org.springframework.transaction.annotation.Transactional;
 public class ExpenseFlowService {
 
     private static final Pattern AMOUNT_PATTERN = Pattern.compile("(?:金额|amt|amount)\\s*[:：]?\\s*([0-9]+(?:\\.[0-9]{1,2})?)");
+    private static final List<String> REQUIRED_EXPENSE_FIELDS = List.of("costCenter", "imageInfo", "amount", "expenseContent");
 
     private final ExpenseCaseRepository caseRepo;
     private final ExpenseCaseStepRepository stepRepo;
     private final AgentToolCallLogRepository toolCallLogRepo;
     private final ObjectMapper objectMapper;
-    private final McpToolExecutorService mcpToolExecutorService;
+    private final ExpenseLangGraphService expenseLangGraphService;
 
     public ExpenseFlowService(
             ExpenseCaseRepository caseRepo,
             ExpenseCaseStepRepository stepRepo,
             AgentToolCallLogRepository toolCallLogRepo,
             ObjectMapper objectMapper,
-            McpToolExecutorService mcpToolExecutorService
+            ExpenseLangGraphService expenseLangGraphService
     ) {
         this.caseRepo = caseRepo;
         this.stepRepo = stepRepo;
         this.toolCallLogRepo = toolCallLogRepo;
         this.objectMapper = objectMapper;
-        this.mcpToolExecutorService = mcpToolExecutorService;
+        this.expenseLangGraphService = expenseLangGraphService;
     }
 
     public Optional<ExpenseCaseEntity> findActiveCase(String sessionId) {
+        return findActiveCase(sessionId, null);
+    }
+
+    public Optional<ExpenseCaseEntity> findActiveCase(String sessionId, String userId) {
         if (sessionId == null || sessionId.isBlank()) {
+            if (userId == null || userId.isBlank()) {
+                return Optional.empty();
+            }
+            // 新会话进来但 userId 相同的场景，允许按用户兜底找到最近未完成的报账 case。
+            return caseRepo.findTop1ByUserIdOrderByUpdatedAtDesc(userId.trim())
+                    .filter(c -> !"DONE".equalsIgnoreCase(c.getStatus()) && !"CLOSED".equalsIgnoreCase(c.getStatus()));
+        }
+        Optional<ExpenseCaseEntity> bySession = caseRepo.findTop1BySessionIdOrderByUpdatedAtDesc(sessionId.trim())
+                .filter(c -> !"DONE".equalsIgnoreCase(c.getStatus()) && !"CLOSED".equalsIgnoreCase(c.getStatus()));
+        if (bySession.isPresent()) {
+            return bySession;
+        }
+        if (userId == null || userId.isBlank()) {
             return Optional.empty();
         }
-        return caseRepo.findTop1BySessionIdOrderByUpdatedAtDesc(sessionId.trim())
+        return caseRepo.findTop1ByUserIdOrderByUpdatedAtDesc(userId.trim())
                 .filter(c -> !"DONE".equalsIgnoreCase(c.getStatus()) && !"CLOSED".equalsIgnoreCase(c.getStatus()));
     }
 
@@ -72,8 +90,9 @@ public class ExpenseFlowService {
         String userId = input == null ? null : input.userId();
         if (sessionId == null || sessionId.isBlank()) {
             return ExpenseResult.waitUser("缺少 sessionId，无法推进报账流程。", List.of("sessionId"), Map.of(
-                    "mode", "expense_slots",
+                    "mode", "expense_interrupt_resume",
                     "requiredSlots", List.of("sessionId"),
+                    "waitingUserInput", true,
                     "slotFields", List.of(Map.of(
                             "name", "sessionId",
                             "label", "会话 ID",
@@ -84,7 +103,7 @@ public class ExpenseFlowService {
             ));
         }
 
-        ExpenseCaseEntity caze = caseRepo.findTop1BySessionIdOrderByUpdatedAtDesc(sessionId.trim()).orElseGet(() -> {
+        ExpenseCaseEntity caze = findActiveCase(sessionId, userId).orElseGet(() -> {
             ExpenseCaseEntity c = new ExpenseCaseEntity();
             c.setCaseId("case-" + UUID.randomUUID().toString().substring(0, 8));
             c.setSessionId(sessionId.trim());
@@ -94,16 +113,20 @@ public class ExpenseFlowService {
             c.setUpdatedAt(Instant.now());
             return c;
         });
+        // 一旦命中旧 case，就把它重新绑定到当前 sessionId，后续 websocket 消息都走新会话。
+        caze.setSessionId(sessionId.trim());
+        if (userId != null && !userId.isBlank()) {
+            caze.setUserId(userId.trim());
+        }
         caze.setUpdatedAt(Instant.now());
 
-        // 解析用户输入补槽位（MVP：从自然语言中简单抽取金额；“发票”用是否出现关键字来判断）
         String content = input.content() == null ? "" : input.content().trim();
         Map<String, Object> slotValues = input.slotValues() == null ? Map.of() : input.slotValues();
-        String invoiceSlotText = extractInvoiceSlot(slotValues);
-        boolean hasInvoiceHint = !invoiceSlotText.isBlank()
-                || content.contains("发票")
-                || content.toLowerCase().contains("invoice");
+        String costCenter = firstNonBlank(toTrimmedText(slotValues.get("costCenter")), caze.getCostCenter());
+        String imageInfo = extractImageInfo(slotValues, content, caze.getImageInfo());
+        String expenseContent = extractExpenseContent(slotValues, content, caze.getExpenseContent());
         BigDecimal currentAmount = extractAmount(slotValues, content);
+        BigDecimal amount = currentAmount != null ? currentAmount : caze.getClaimedAmount();
         Map<String, String> slotErrors = validateSlotValues(slotValues);
 
         // 读取已有步骤，决定下一步（多轮：parse -> create）
@@ -111,14 +134,16 @@ public class ExpenseFlowService {
         boolean alreadyParsed = existingSteps >= 1;
         boolean alreadyCreated = existingSteps >= 2;
 
-        boolean invoiceProvided = alreadyParsed || hasInvoiceHint || Boolean.TRUE.equals(caze.getInvoiceProvided());
-        BigDecimal amount = currentAmount != null ? currentAmount : caze.getClaimedAmount();
-        String mergedContent = !invoiceSlotText.isBlank()
-                ? invoiceSlotText
-                : (content.isBlank() ? safeText(caze.getLastUserContent()) : content);
+        boolean imageProvided = !imageInfo.isBlank();
+        boolean invoiceProvided = alreadyParsed || imageProvided || Boolean.TRUE.equals(caze.getInvoiceProvided());
+        String mergedContent = firstNonBlank(expenseContent, safeText(caze.getLastUserContent()));
+        boolean shouldResumeGraph = "WAITING_USER_INPUT".equalsIgnoreCase(caze.getStatus());
 
         caze.setInvoiceProvided(invoiceProvided);
         caze.setClaimedAmount(amount);
+        caze.setCostCenter(trimToNull(costCenter, 128));
+        caze.setImageInfo(trimToNull(imageInfo, 4000));
+        caze.setExpenseContent(trimToNull(expenseContent, 2000));
         caze.setLastUserContent(trim(mergedContent, 2000));
         if (alreadyCreated) {
             caze.setStatus("DONE");
@@ -128,160 +153,99 @@ public class ExpenseFlowService {
             caze.setStatus("COLLECTING");
         }
         caseRepo.save(caze);
+        steps.add(ReAct.action("EXPENSE", "通过 LangGraph4j 执行报账图（validate -> interrupt/resume -> MCP tools）", Map.of(
+                "caseId", caze.getCaseId(),
+                "resume", shouldResumeGraph
+        )));
 
-        List<String> required = new ArrayList<>();
-        if (!invoiceProvided) required.add("invoice");
-        if (amount == null) required.add("amount");
-        if (slotErrors.containsKey("amount") && !required.contains("amount")) required.add("amount");
-
-        if (!required.isEmpty() || !slotErrors.isEmpty()) {
-            steps.add(ReAct.observation("EXPENSE", "缺少必填信息，暂停推进，等待用户补齐", Map.of(
-                    "requiredSlots", required,
-                    "slotErrors", slotErrors,
-                    "invoiceProvided", invoiceProvided,
-                    "amountKnown", amount != null
+        ExpenseLangGraphService.GraphRunResult graphResult;
+        try {
+            graphResult = expenseLangGraphService.run(new ExpenseLangGraphService.ExpenseGraphRequest(
+                    caze.getCaseId(),
+                    caze.getSessionId(),
+                    caze.getUserId(),
+                    costCenter,
+                    imageInfo,
+                    amount,
+                    mergedContent,
+                    alreadyParsed,
+                    alreadyCreated,
+                    shouldResumeGraph
+            ));
+        } catch (Exception ex) {
+            steps.add(ReAct.observation("EXPENSE", "LangGraph4j 报账图执行失败", Map.of(
+                    "caseId", caze.getCaseId(),
+                    "error", ex.getMessage()
             )));
-            return ExpenseResult.waitUser(buildWaitMessage(required, slotErrors), required, buildSlotPromptPayload(required, slotErrors, amount, invoiceProvided));
+            return new ExpenseResult(
+                    "报账流程执行失败，请稍后重试。",
+                    List.of(),
+                    List.of(),
+                    true,
+                    "请检查 ai-agent-service / mcp-service 日志。"
+            );
         }
 
-        // ReAct 多轮推进：同一次调用里，最多做 maxSteps 次“计划 -> 工具调用 -> 观察”。
-        String stopReason = null;
-        for (int iteration = 1; iteration <= maxSteps; iteration++) {
-            boolean shouldContinue = true;
-            steps.add(ReAct.thought("EXPENSE", "第 " + iteration + " 轮：选择下一步工具调用以推进状态机", ReAct.loop(iteration, maxSteps, true, null)));
+        Map<String, Object> graphSlotValues = graphResult.slotValues();
+        String finalCostCenter = toTrimmedText(graphSlotValues.get("costCenter"));
+        String finalImageInfo = toTrimmedText(graphSlotValues.get("imageInfo"));
+        String finalExpenseContent = toTrimmedText(graphSlotValues.get("expenseContent"));
+        BigDecimal finalAmount = extractAmount(graphSlotValues, mergedContent);
+        caze.setCostCenter(trimToNull(finalCostCenter, 128));
+        caze.setImageInfo(trimToNull(finalImageInfo, 4000));
+        caze.setExpenseContent(trimToNull(finalExpenseContent, 2000));
+        caze.setClaimedAmount(finalAmount);
+        caze.setInvoiceProvided(graphResult.invoiceParsed() || !finalImageInfo.isBlank());
 
-            if (!alreadyParsed) {
-                steps.add(ReAct.action("EXPENSE", "通过 MCP 调用工具：expense_invoice_parse", Map.of(
-                        "caseId", caze.getCaseId()
-                )));
-                Map<String, Object> toolReq = Map.of(
-                        "caseId", caze.getCaseId(),
-                        "sessionId", caze.getSessionId(),
-                        "userId", caze.getUserId(),
-                        "hint", "invoice",
-                        "content", mergedContent,
-                        "amountHint", amount.toPlainString()
-                );
-                McpToolExecutorService.ToolExecutionResult toolResult;
-                try {
-                    toolResult = mcpToolExecutorService.execute("expense_invoice_parse", toolReq);
-                } catch (Exception ex) {
-                    saveToolCall(runId, "expense_invoice_parse", toolReq, Map.of("error", ex.getMessage()), false);
-                    steps.add(ReAct.observation("EXPENSE", "通过 MCP 调用发票解析工具失败", Map.of(
-                            "tool", "expense_invoice_parse",
-                            "error", ex.getMessage()
-                    )));
-                    return new ExpenseResult(
-                            "调用 MCP 发票解析工具失败，请稍后重试。",
-                            List.of(),
-                            List.of(),
-                            true,
-                            "请检查 mcp-service 是否正常运行。"
-                    );
-                }
-                saveToolCall(runId, toolResult.displayToolName(), toolReq, toolResult.responseText(), true);
-
-                ExpenseCaseStepEntity step = new ExpenseCaseStepEntity();
-                step.setCaseId(caze.getCaseId());
-                step.setStepNo((int) existingSteps + 1);
-                step.setStepName("PARSE_INVOICE");
-                step.setStatus("DONE");
-                step.setPayloadJson(toolResult.responseText());
-                step.setCreatedAt(Instant.now());
-                stepRepo.save(step);
-
-                existingSteps++;
-                alreadyParsed = true;
-                caze.setInvoiceProvided(true);
-                caze.setStatus("PARSED");
-                caze.setUpdatedAt(Instant.now());
-                caseRepo.save(caze);
-                steps.add(ReAct.observation("EXPENSE", "观察：发票解析完成（通过 MCP）", Map.of(
-                        "tool", toolResult.displayToolName(),
-                        "toolResult", trim(toolResult.responseText(), 400)
-                )));
-                // 继续下一轮做 create
-                continue;
-            }
-
-            if (!alreadyCreated) {
-                steps.add(ReAct.action("EXPENSE", "通过 MCP 调用工具：expense_create", Map.of(
-                        "caseId", caze.getCaseId(),
-                        "amount", amount.toPlainString()
-                )));
-                Map<String, Object> toolReq = Map.of(
-                        "caseId", caze.getCaseId(),
-                        "sessionId", caze.getSessionId(),
-                        "userId", userId,
-                        "amount", amount.toPlainString(),
-                        "content", mergedContent
-                );
-                McpToolExecutorService.ToolExecutionResult toolResult;
-                try {
-                    toolResult = mcpToolExecutorService.execute("expense_create", toolReq);
-                } catch (Exception ex) {
-                    saveToolCall(runId, "expense_create", toolReq, Map.of("error", ex.getMessage()), false);
-                    steps.add(ReAct.observation("EXPENSE", "通过 MCP 调用报销单创建工具失败", Map.of(
-                            "tool", "expense_create",
-                            "error", ex.getMessage()
-                    )));
-                    return new ExpenseResult(
-                            "调用 MCP 报销单创建工具失败，请稍后重试。",
-                            List.of(),
-                            List.of(),
-                            true,
-                            "请检查 mcp-service 是否正常运行。"
-                    );
-                }
-                saveToolCall(runId, toolResult.displayToolName(), toolReq, toolResult.responseText(), true);
-
-                ExpenseCaseStepEntity step = new ExpenseCaseStepEntity();
-                step.setCaseId(caze.getCaseId());
-                step.setStepNo((int) existingSteps + 1);
-                step.setStepName("CREATE_EXPENSE");
-                step.setStatus("DONE");
-                step.setPayloadJson(toolResult.responseText());
-                step.setCreatedAt(Instant.now());
-                stepRepo.save(step);
-
-                existingSteps++;
-                alreadyCreated = true;
-                caze.setStatus("DONE");
-                caze.setClaimedAmount(amount);
-                caze.setUpdatedAt(Instant.now());
-                caseRepo.save(caze);
-
-                steps.add(ReAct.observation("EXPENSE", "观察：报销单已通过 MCP 工具创建", Map.of(
-                        "tool", toolResult.displayToolName(),
-                        "toolResult", trim(toolResult.responseText(), 400)
-                )));
-                shouldContinue = false;
-                stopReason = "expense_done";
-            } else {
-                shouldContinue = false;
-                stopReason = "already_done";
-            }
-
-            steps.add(ReAct.observation("EXPENSE", "结束循环", ReAct.loop(iteration, maxSteps, shouldContinue, stopReason)));
-            break;
+        if (graphResult.waitingUserInput()) {
+            caze.setStatus("WAITING_USER_INPUT");
+            caseRepo.save(caze);
+            steps.add(ReAct.observation("EXPENSE", "LangGraph4j 触发 interrupt，等待用户补参后 resume", Map.of(
+                    "requiredSlots", graphResult.missingFields(),
+                    "resumed", graphResult.resumed()
+            )));
+            return ExpenseResult.waitUser(
+                    buildWaitMessage(graphResult.missingFields(), slotErrors),
+                    graphResult.missingFields(),
+                    buildSlotPromptPayload(graphResult.missingFields(), slotErrors, caze.getCaseId(), finalCostCenter, finalImageInfo, finalAmount, finalExpenseContent)
+            );
         }
 
-        if (!alreadyCreated) {
-            steps.add(ReAct.observation("EXPENSE", "达到最大迭代次数仍未完成，停止推进", Map.of(
-                    "maxSteps", maxSteps
+        int stepNo = (int) existingSteps;
+        if (!alreadyParsed && !graphResult.parseToolResponse().isBlank()) {
+            saveToolCall(runId, graphResult.parseToolName(), graphResult.parseToolRequest(), graphResult.parseToolResponse(), true);
+            saveExpenseStep(caze.getCaseId(), ++stepNo, "PARSE_INVOICE", graphResult.parseToolResponse());
+            steps.add(ReAct.observation("EXPENSE", "LangGraph4j 节点 execute_invoice_parse 执行完成", Map.of(
+                    "tool", graphResult.parseToolName(),
+                    "toolResult", trim(graphResult.parseToolResponse(), 400)
             )));
-            return ExpenseResult.waitUser("报销流程推进未完成（已达到 maxSteps），请继续发送信息或稍后重试。", List.of(), Map.of(
-                    "mode", "expense_slots",
+        }
+        if (!alreadyCreated && !graphResult.createToolResponse().isBlank()) {
+            saveToolCall(runId, graphResult.createToolName(), graphResult.createToolRequest(), graphResult.createToolResponse(), true);
+            saveExpenseStep(caze.getCaseId(), ++stepNo, "CREATE_EXPENSE", graphResult.createToolResponse());
+            steps.add(ReAct.observation("EXPENSE", "LangGraph4j 节点 execute_expense_create 执行完成", Map.of(
+                    "tool", graphResult.createToolName(),
+                    "toolResult", trim(graphResult.createToolResponse(), 400)
+            )));
+        }
+
+        caze.setStatus(graphResult.expenseCreated() ? "DONE" : (graphResult.invoiceParsed() ? "PARSED" : "COLLECTING"));
+        caze.setUpdatedAt(Instant.now());
+        caseRepo.save(caze);
+
+        if (!graphResult.expenseCreated()) {
+            return ExpenseResult.waitUser("报销流程推进未完成，请继续发送信息。", List.of(), Map.of(
+                    "mode", "expense_interrupt_resume",
                     "requiredSlots", List.of(),
                     "slotFields", List.of(),
-                    "slotErrors", Map.of()
+                    "slotErrors", Map.of(),
+                    "waitingUserInput", false
             ));
         }
 
-        List<AgentAction> actions = List.of(new AgentAction(AgentActionType.START_EXPENSE_FLOW, Map.of("status", "DONE")));
         return new ExpenseResult(
-                "报销流程已完成：已通过 MCP 工具提交报销单，申报金额为 " + amount.toPlainString() + "。",
-                actions,
+                graphResult.finalMessage(),
+                List.of(new AgentAction(AgentActionType.START_EXPENSE_FLOW, Map.of("status", "DONE"))),
                 List.of(),
                 false,
                 null
@@ -324,12 +288,28 @@ public class ExpenseFlowService {
         return extractAmount(text);
     }
 
-    private String extractInvoiceSlot(Map<String, Object> slotValues) {
-        String invoice = toTrimmedText(slotValues.get("invoice"));
-        if (!invoice.isBlank()) {
-            return invoice;
+    private String extractImageInfo(Map<String, Object> slotValues, String content, String persistedValue) {
+        String imageInfo = firstNonBlank(
+                toTrimmedText(slotValues.get("imageInfo")),
+                toTrimmedText(slotValues.get("invoice")),
+                toTrimmedText(slotValues.get("content"))
+        );
+        if (!imageInfo.isBlank()) {
+            return imageInfo;
         }
-        return toTrimmedText(slotValues.get("content"));
+        if (content != null && (content.contains("发票") || content.contains("影像") || content.toLowerCase().contains("invoice"))) {
+            return content.trim();
+        }
+        return safeText(persistedValue);
+    }
+
+    private String extractExpenseContent(Map<String, Object> slotValues, String content, String persistedValue) {
+        return firstNonBlank(
+                toTrimmedText(slotValues.get("expenseContent")),
+                toTrimmedText(slotValues.get("reimbursementContent")),
+                safeText(content),
+                safeText(persistedValue)
+        );
     }
 
     private Map<String, String> validateSlotValues(Map<String, Object> slotValues) {
@@ -345,9 +325,17 @@ public class ExpenseFlowService {
                 errors.put("amount", "金额格式不正确，请输入数字，例如 128.50");
             }
         }
-        Object invoiceValue = slotValues.containsKey("invoice") ? slotValues.get("invoice") : slotValues.get("content");
-        if (invoiceValue != null && String.valueOf(invoiceValue).isBlank()) {
-            errors.put("invoice", "请填写发票内容或说明");
+        Object costCenterValue = slotValues.get("costCenter");
+        if (costCenterValue != null && String.valueOf(costCenterValue).isBlank()) {
+            errors.put("costCenter", "请填写成本中心");
+        }
+        Object imageInfoValue = slotValues.containsKey("imageInfo") ? slotValues.get("imageInfo") : slotValues.get("invoice");
+        if (imageInfoValue != null && String.valueOf(imageInfoValue).isBlank()) {
+            errors.put("imageInfo", "请填写影像信息");
+        }
+        Object expenseContentValue = slotValues.get("expenseContent");
+        if (expenseContentValue != null && String.valueOf(expenseContentValue).isBlank()) {
+            errors.put("expenseContent", "请填写报账内容");
         }
         return errors;
     }
@@ -355,17 +343,29 @@ public class ExpenseFlowService {
     private Map<String, Object> buildSlotPromptPayload(
             List<String> required,
             Map<String, String> slotErrors,
+            String caseId,
+            String costCenter,
+            String imageInfo,
             BigDecimal amount,
-            boolean invoiceProvided
+            String expenseContent
     ) {
         List<Map<String, Object>> slotFields = new ArrayList<>();
-        if (required.contains("invoice") || slotErrors.containsKey("invoice")) {
+        if (required.contains("costCenter") || slotErrors.containsKey("costCenter")) {
             slotFields.add(Map.of(
-                    "name", "invoice",
-                    "label", "发票内容或说明",
+                    "name", "costCenter",
+                    "label", "成本中心",
+                    "inputType", "text",
+                    "required", true,
+                    "placeholder", "例如 CC1001 / 市场部"
+            ));
+        }
+        if (required.contains("imageInfo") || slotErrors.containsKey("imageInfo")) {
+            slotFields.add(Map.of(
+                    "name", "imageInfo",
+                    "label", "影像信息",
                     "inputType", "textarea",
                     "required", true,
-                    "placeholder", "请输入发票文本、OCR 结果或上传后的摘要"
+                    "placeholder", "请输入影像 OCR、附件摘要、文件地址或凭证说明"
             ));
         }
         if (required.contains("amount") || slotErrors.containsKey("amount")) {
@@ -377,19 +377,39 @@ public class ExpenseFlowService {
                     "placeholder", "例如 128.50"
             ));
         }
+        if (required.contains("expenseContent") || slotErrors.containsKey("expenseContent")) {
+            slotFields.add(Map.of(
+                    "name", "expenseContent",
+                    "label", "报账内容",
+                    "inputType", "textarea",
+                    "required", true,
+                    "placeholder", "请输入报账事由、用途或费用说明"
+            ));
+        }
 
         Map<String, Object> currentValues = new LinkedHashMap<>();
+        currentValues.put("caseId", caseId);
+        if (!costCenter.isBlank()) {
+            currentValues.put("costCenter", costCenter);
+        }
+        if (!imageInfo.isBlank()) {
+            currentValues.put("imageInfo", trim(imageInfo, 200));
+        }
         if (amount != null) {
             currentValues.put("amount", amount.toPlainString());
         }
-        currentValues.put("invoiceProvided", invoiceProvided);
+        if (!expenseContent.isBlank()) {
+            currentValues.put("expenseContent", trim(expenseContent, 200));
+        }
 
         return Map.of(
-                "mode", "expense_slots",
+                "mode", "expense_interrupt_resume",
                 "requiredSlots", required,
                 "slotFields", slotFields,
                 "slotErrors", slotErrors,
-                "currentValues", currentValues
+                "currentValues", currentValues,
+                "waitingUserInput", true,
+                "resumeToken", caseId
         );
     }
 
@@ -397,7 +417,10 @@ public class ExpenseFlowService {
         if (!slotErrors.isEmpty()) {
             return "你提交的表单里有待修正字段：" + String.join("；", slotErrors.values());
         }
-        return "为继续报销流程，请补齐信息：" + String.join(", ", required);
+        List<String> ordered = REQUIRED_EXPENSE_FIELDS.stream()
+                .filter(required::contains)
+                .toList();
+        return "为继续报账流程，请补齐信息：" + String.join("、", ordered);
     }
 
     private static String toTrimmedText(Object value) {
@@ -417,6 +440,37 @@ public class ExpenseFlowService {
 
     private static String safeText(String text) {
         return text == null ? "" : text.trim();
+    }
+
+    private static String firstNonBlank(String... values) {
+        if (values == null) {
+            return "";
+        }
+        for (String value : values) {
+            if (value != null && !value.isBlank()) {
+                return value.trim();
+            }
+        }
+        return "";
+    }
+
+    private static String trimToNull(String text, int maxLen) {
+        String trimmed = trim(text, maxLen);
+        if (trimmed == null || trimmed.isBlank()) {
+            return null;
+        }
+        return trimmed;
+    }
+
+    private void saveExpenseStep(String caseId, int stepNo, String stepName, String payloadJson) {
+        ExpenseCaseStepEntity step = new ExpenseCaseStepEntity();
+        step.setCaseId(caseId);
+        step.setStepNo(stepNo);
+        step.setStepName(stepName);
+        step.setStatus("DONE");
+        step.setPayloadJson(payloadJson);
+        step.setCreatedAt(Instant.now());
+        stepRepo.save(step);
     }
 
     private void saveToolCall(String runId, String toolName, Object req, Object resp, boolean success) {

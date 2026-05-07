@@ -4,8 +4,7 @@ import {
   architectureLayers,
   capabilityCards,
   moduleMap,
-  overviewMetrics,
-  resumeHighlights
+  overviewMetrics
 } from "./mockData";
 
 const KB_API = "http://localhost:7771/api/kb";
@@ -119,36 +118,89 @@ function App() {
 }
 
 function OverviewView() {
+  const stackTags = ["Spring Cloud", "Spring AI", "RAG", "Milvus", "MCP", "WebSocket", "RocketMQ", "Redis", "MySQL"];
+  const deliverySteps = [
+    {
+      title: "接入",
+      desc: "统一承接 Web、顾问端与业务入口的会话请求",
+      accent: "WebSocket / HTTP / SSE"
+    },
+    {
+      title: "理解",
+      desc: "意图识别后把请求路由到知识问答、业务 Agent 或人工协同",
+      accent: "Router / Prompt / Tool Calling"
+    },
+    {
+      title: "执行",
+      desc: "知识检索、工具调用、工单桥接和发布链路在同一套状态流里收敛",
+      accent: "RAG / MCP / Ticket / MQ"
+    }
+  ];
+
   return (
     <div className="overview-page">
-      <section className="overview-hero">
-        <div className="overview-hero-main">
-          <span className="overview-eyebrow">Resume-aligned showcase</span>
-          <h1>把企业知识问答、业务 Agent 和人工顾问接到同一条执行链路上</h1>
-          <p>
-            项目基于 Spring Cloud + Spring AI 构建，统一承接知识查询、业务咨询和报账等自动化流程。
-            交互层通过 WebSocket 实现实时多轮对话，检索层通过 RAG + Milvus 提升问答准确率，
-            执行层通过 MCP Server 打通上传影像、报账生成、查询等业务动作。
-          </p>
-          <div className="overview-tag-row">
-            <span>Spring Cloud</span>
-            <span>Spring AI</span>
-            <span>RAG</span>
-            <span>Milvus</span>
-            <span>MCP</span>
-            <span>WebSocket</span>
-            <span>RocketMQ</span>
-            <span>Redis</span>
-            <span>MySQL</span>
+      <section className="overview-shell">
+        <div className="overview-hero-panel">
+          <div className="overview-hero-copy">
+            <span className="overview-eyebrow">Project Overview</span>
+            <h1>把企业知识服务、业务 Agent 和人工顾问放进一条可执行链路</h1>
+            <p>
+              这套平台面向企业内部服务场景，把知识问答、流程执行、人工接管、工单追踪和工具调用
+              收敛到统一会话与统一后台里，减少系统切换和流程断点。
+            </p>
+          </div>
+          <div className="overview-hero-summary">
+            <div className="overview-summary-card">
+              <span className="overview-summary-label">项目定位</span>
+              <strong>企业内部 AI 服务中台</strong>
+              <p>统一承接知识查询、业务咨询、报账执行与转人工协同。</p>
+            </div>
+            <div className="overview-summary-card">
+              <span className="overview-summary-label">执行闭环</span>
+              <strong>问答 → 调用 → 反馈</strong>
+              <p>从意图判断到工具落地、结果回写、状态留痕在同一条链路内完成。</p>
+            </div>
           </div>
         </div>
-        <div className="overview-hero-side">
+
+        <div className="overview-metric-strip">
           {overviewMetrics.map((item) => (
-            <div key={item.label} className="metric-card">
+            <article key={item.label} className="overview-metric-tile">
               <span className="metric-label">{item.label}</span>
               <strong>{item.value}</strong>
               <p>{item.detail}</p>
-            </div>
+            </article>
+          ))}
+        </div>
+
+        <div className="overview-stack-card">
+          <div className="overview-section-head compact">
+            <h2>技术底座</h2>
+            <p>总览页只保留真正支撑业务闭环的关键栈，避免信息噪音。</p>
+          </div>
+          <div className="overview-tag-row">
+            {stackTags.map((tag) => (
+              <span key={tag}>{tag}</span>
+            ))}
+          </div>
+        </div>
+      </section>
+
+      <section className="overview-section">
+        <div className="overview-section-head">
+          <h2>平台主线</h2>
+          <p>从入口接入到最终执行，按一条稳定链路理解整个平台。</p>
+        </div>
+        <div className="overview-flow-grid">
+          {deliverySteps.map((step, index) => (
+            <article key={step.title} className="overview-flow-card">
+              <div className="overview-flow-index">0{index + 1}</div>
+              <div className="overview-flow-body">
+                <h3>{step.title}</h3>
+                <span>{step.accent}</span>
+                <p>{step.desc}</p>
+              </div>
+            </article>
           ))}
         </div>
       </section>
@@ -156,11 +208,12 @@ function OverviewView() {
       <section className="overview-section">
         <div className="overview-section-head">
           <h2>核心能力</h2>
-          <p>围绕简历里的业务闭环，把系统能力拆成对外能讲清楚的三块。</p>
+          <p>总览页只保留三类核心能力，不把细节页内容提前堆进首页。</p>
         </div>
         <div className="capability-grid">
           {capabilityCards.map((card) => (
-            <article key={card.title} className="overview-card">
+            <article key={card.title} className="overview-card capability-card">
+              <div className="overview-card-topline" />
               <h3>{card.title}</h3>
               <p>{card.description}</p>
               <div className="overview-chip-row">
@@ -176,7 +229,7 @@ function OverviewView() {
       <section className="overview-section">
         <div className="overview-section-head">
           <h2>系统架构</h2>
-          <p>当前仓库里的模块已经和简历描述基本对齐，下面直接映射到实现层。</p>
+          <p>分层展示接入、编排、检索和支撑能力，方便快速判断系统边界。</p>
         </div>
         <div className="architecture-grid">
           {architectureLayers.map((layer) => (
@@ -195,23 +248,12 @@ function OverviewView() {
         </div>
       </section>
 
-      <section className="overview-section overview-two-col">
-        <article className="overview-card">
-          <div className="overview-section-head compact">
-            <h2>个人贡献</h2>
-            <p>提炼成项目答辩和面试时最容易展开的点。</p>
-          </div>
-          <ul className="overview-list">
-            {resumeHighlights.map((item) => (
-              <li key={item}>{item}</li>
-            ))}
-          </ul>
-        </article>
-        <article className="overview-card">
-          <div className="overview-section-head compact">
-            <h2>模块落点</h2>
-            <p>直接对应当前多模块工程结构，避免展示与代码脱节。</p>
-          </div>
+      <section className="overview-section">
+        <div className="overview-section-head">
+          <h2>系统模块</h2>
+          <p>总览页最后只保留模块职责映射，方便从页面回到代码结构。</p>
+        </div>
+        <article className="overview-card overview-list-card">
           <div className="module-list">
             {moduleMap.map((item) => (
               <div key={item.name} className="module-item">

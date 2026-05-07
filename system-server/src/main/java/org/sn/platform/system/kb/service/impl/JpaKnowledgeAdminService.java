@@ -1,6 +1,7 @@
 package org.sn.platform.system.kb.service.impl;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
@@ -13,6 +14,7 @@ import java.util.Objects;
 import java.util.UUID;
 import java.security.MessageDigest;
 import java.util.HexFormat;
+
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.apache.tika.metadata.Metadata;
@@ -37,6 +39,7 @@ import org.sn.platform.system.kb.dto.DocumentPublishResponse;
 import org.sn.platform.system.kb.dto.DocumentSaveRequest;
 import org.sn.platform.system.kb.dto.DocumentSaveResponse;
 import org.sn.platform.system.kb.dto.DocumentDto;
+import org.sn.platform.system.kb.dto.DocumentFilePayload;
 import org.sn.platform.system.kb.dto.DocumentSegmentDto;
 import org.sn.platform.system.kb.dto.DocumentUploadRequest;
 import org.sn.platform.system.kb.dto.DocumentUploadResponse;
@@ -70,6 +73,7 @@ import org.sn.platform.system.kb.persistence.KbPublishTaskRepository;
 import org.sn.platform.system.kb.persistence.KbRetrievalStrategyEntity;
 import org.sn.platform.system.kb.persistence.KbRetrievalStrategyRepository;
 import org.sn.platform.system.kb.service.KnowledgeAdminService;
+import org.sn.platform.system.kb.storage.DocumentFileStorage;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Primary;
@@ -77,12 +81,15 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
+import org.springframework.web.client.RestClientResponseException;
 import org.springframework.web.multipart.MultipartFile;
 import org.xml.sax.SAXException;
 
 @Service
 @Primary
 public class JpaKnowledgeAdminService implements KnowledgeAdminService {
+
+    private static final String DOCUMENT_FILE_PATH_TEMPLATE = "/api/kb/documents/%s/file";
 
     private static final Logger log = LoggerFactory.getLogger(JpaKnowledgeAdminService.class);
 
@@ -99,6 +106,7 @@ public class JpaKnowledgeAdminService implements KnowledgeAdminService {
     private final ObjectMapper objectMapper;
     private final RabbitTemplate rabbitTemplate;
     private final RestClient agentIndexRestClient;
+    private final DocumentFileStorage documentFileStorage;
 
     public JpaKnowledgeAdminService(
             KbDirectoryRepository directoryRepo,
@@ -113,6 +121,7 @@ public class JpaKnowledgeAdminService implements KnowledgeAdminService {
             HotwordDailyStatRepository hotwordDailyStatRepo,
             ObjectMapper objectMapper,
             RabbitTemplate rabbitTemplate,
+            DocumentFileStorage documentFileStorage,
             @Value("${sn.ai-agent.index-base-url:http://127.0.0.1:7773}") String aiAgentIndexBaseUrl
     ) {
         this.directoryRepo = directoryRepo;
@@ -127,6 +136,7 @@ public class JpaKnowledgeAdminService implements KnowledgeAdminService {
         this.hotwordDailyStatRepo = hotwordDailyStatRepo;
         this.objectMapper = objectMapper;
         this.rabbitTemplate = rabbitTemplate;
+        this.documentFileStorage = documentFileStorage;
         this.agentIndexRestClient = RestClient.builder()
                 .baseUrl(aiAgentIndexBaseUrl)
                 .build();
@@ -310,6 +320,8 @@ public class JpaKnowledgeAdminService implements KnowledgeAdminService {
 
         String originalName = file.getOriginalFilename();
         String fileName = (originalName == null || originalName.isBlank()) ? "upload.bin" : originalName.trim();
+        log.info("[知识库管理] 开始生成上传预览 directoryId={} fileName={} contentType={} uploadSize={}",
+                directoryId.trim(), fileName, file.getContentType(), file.getSize());
 
         byte[] content;
         try {
@@ -322,13 +334,23 @@ public class JpaKnowledgeAdminService implements KnowledgeAdminService {
         if (sha256 != null && !sha256.isBlank()) {
             long cnt = documentFileRepo.countByDirectoryIdAndSha256(directoryId.trim(), sha256);
             if (cnt > 0) {
+                log.warn("[知识库管理] 上传预览检测到重复文件 directoryId={} fileName={} sha256={}",
+                        directoryId.trim(), fileName, sha256);
                 throw new IllegalStateException("Duplicate file already exists in this knowledge base: " + fileName);
             }
         }
 
         // IMPORTANT: do not persist anything at preview stage.
         List<String> segmentBlocks = buildSegmentBlocks(fileName, file.getContentType(), content);
-        return new DocumentUploadResponse(null, directoryId.trim(), fileName, toPreviewBlocksAll(segmentBlocks));
+        log.info("[知识库管理] 上传预览生成完成 directoryId={} fileName={} fileSize={} sha256={} segmentCount={}",
+                directoryId.trim(), fileName, content.length, sha256, segmentBlocks.size());
+        return new DocumentUploadResponse(
+                null,
+                directoryId.trim(),
+                fileName,
+                null,
+                toPreviewBlocksAll(segmentBlocks)
+        );
     }
 
     @Override
@@ -346,6 +368,8 @@ public class JpaKnowledgeAdminService implements KnowledgeAdminService {
         String originalName = file.getOriginalFilename();
         String fileName = (originalName == null || originalName.isBlank()) ? "upload.bin" : originalName.trim();
         String docId = "doc-" + UUID.randomUUID().toString().substring(0, 8);
+        log.info("[知识库管理] 开始提交上传文件 directoryId={} documentId={} fileName={} contentType={} uploadSize={}",
+                directoryId.trim(), docId, fileName, file.getContentType(), file.getSize());
 
         byte[] content;
         try {
@@ -358,6 +382,8 @@ public class JpaKnowledgeAdminService implements KnowledgeAdminService {
         if (sha256 != null && !sha256.isBlank()) {
             long cnt = documentFileRepo.countByDirectoryIdAndSha256(directoryId.trim(), sha256);
             if (cnt > 0) {
+                log.warn("[知识库管理] 提交上传检测到重复文件 directoryId={} documentId={} fileName={} sha256={}",
+                        directoryId.trim(), docId, fileName, sha256);
                 throw new IllegalStateException("Duplicate file already exists in this knowledge base: " + fileName);
             }
         }
@@ -380,7 +406,10 @@ public class JpaKnowledgeAdminService implements KnowledgeAdminService {
         f.setContentType(file.getContentType());
         f.setFileSize(content.length);
         f.setSha256(sha256);
-        f.setContent(content);
+        DocumentFileStorage.StoredObject storedObject = documentFileStorage.store(docId, fileName, file.getContentType(), content);
+        f.setStorageBucket(storedObject.bucket());
+        f.setStorageObjectKey(storedObject.objectKey());
+        f.setContent(null);
         f.setCreatedAt(now);
         f.setUpdatedAt(now);
         documentFileRepo.save(f);
@@ -393,9 +422,17 @@ public class JpaKnowledgeAdminService implements KnowledgeAdminService {
         dir.setDocCount(Math.max(0, dir.getDocCount() + 1));
         dir.setUpdatedAt(now);
         directoryRepo.save(dir);
+        log.info("[知识库管理] 提交上传完成 directoryId={} documentId={} fileName={} fileSize={} sha256={} bucket={} objectKey={} segmentCount={} directoryDocCount={}",
+                directoryId.trim(), docId, fileName, content.length, sha256, storedObject.bucket(), storedObject.objectKey(), blocks.size(), dir.getDocCount());
 
         // Return full segments so UI can display complete preview after save/commit.
-        return new DocumentUploadResponse(docId, directoryId.trim(), fileName, toPreviewBlocksAll(blocks));
+        return new DocumentUploadResponse(
+                docId,
+                directoryId.trim(),
+                fileName,
+                buildDocumentFileUrl(docId),
+                toPreviewBlocksAll(blocks)
+        );
     }
 
     @Override
@@ -430,7 +467,8 @@ public class JpaKnowledgeAdminService implements KnowledgeAdminService {
         // Return computed preview segments (without persisting) so UI can still preview full text.
         KbDocumentFileEntity file = documentFileRepo.findTop1ByDocumentIdOrderByIdDesc(docId)
                 .orElseThrow(() -> new IllegalArgumentException("document file not found: " + docId));
-        List<String> blocks = buildSegmentBlocks(file.getFileName(), file.getContentType(), file.getContent());
+        byte[] content = loadFileContent(file);
+        List<String> blocks = buildSegmentBlocks(file.getFileName(), file.getContentType(), content);
         List<DocumentSegmentDto> out = new ArrayList<>();
         int i = 1;
         for (String b : blocks) {
@@ -481,36 +519,111 @@ public class JpaKnowledgeAdminService implements KnowledgeAdminService {
     }
 
     @Override
-    @Transactional
-    public void deleteDocument(String documentId) {
+    public DocumentFilePayload loadDocumentFile(String documentId) {
         if (documentId == null || documentId.isBlank()) {
             throw new IllegalStateException("documentId is required");
         }
         String docId = documentId.trim();
         documentRepo.findById(docId)
                 .orElseThrow(() -> new IllegalArgumentException("Document not found: " + documentId));
+        KbDocumentFileEntity file = documentFileRepo.findTop1ByDocumentIdOrderByIdDesc(docId)
+                .orElseThrow(() -> new IllegalArgumentException("document file not found: " + documentId));
+        return new DocumentFilePayload(
+                file.getFileName(),
+                file.getContentType(),
+                loadFileContent(file)
+        );
+    }
 
-        deleteVectorIndexByDocumentId(docId);
+    @Override
+    @Transactional
+    public void deleteDocument(String documentId) {
+        if (documentId == null || documentId.isBlank()) {
+            throw new IllegalStateException("documentId is required");
+        }
+        String docId = documentId.trim();
+        KbDocumentEntity doc = documentRepo.findById(docId).orElse(null);
+        log.info("[知识库管理] 开始删除知识 documentId={} localDocumentExists={}", docId, doc != null);
 
-        // Hard delete: file/blob + segments + chunks + doc row.
+        try {
+            deleteVectorIndexByDocumentId(docId);
+        } catch (Exception e) {
+            log.error(e.getMessage());
+        }
+
+
+        int fileCount = documentFileRepo.findAllByDocumentIdOrderByIdDesc(docId).size();
         segmentRepo.deleteByDocumentId(docId);
         chunkRepo.deleteByDocumentId(docId);
         chunkRuleRepo.deleteById(docId);
-        // document files are stored by auto-increment id; delete all by iterating the latest first is ok for MVP.
-        documentFileRepo.findTop1ByDocumentIdOrderByIdDesc(docId).ifPresent(documentFileRepo::delete);
-        documentRepo.deleteById(docId);
+        for (KbDocumentFileEntity file : documentFileRepo.findAllByDocumentIdOrderByIdDesc(docId)) {
+            documentFileStorage.delete(file);
+            documentFileRepo.delete(file);
+        }
+        if (doc != null) {
+            documentRepo.deleteById(docId);
+            refreshDirectoryDocCount(doc.getDirectoryId());
+        }
+        log.info("[知识库管理] 删除知识完成 documentId={} deletedFileRecords={} deletedLocalDocument={}",
+                docId, fileCount, doc != null);
     }
 
     private void deleteVectorIndexByDocumentId(String documentId) {
         try {
+            log.info("[知识库管理] 开始删除向量索引 documentId={}", documentId);
             agentIndexRestClient.post()
                     .uri("/internal/index/delete-document")
                     .body(Map.of("documentId", documentId))
                     .retrieve()
                     .toBodilessEntity();
+            log.info("[知识库管理] 删除向量索引完成 documentId={}", documentId);
+        } catch (RestClientResponseException ex) {
+            if (isVectorDocumentMissing(ex)) {
+                log.info("[知识库管理] 向量索引不存在，继续删除数据库数据 documentId={} status={} body={}",
+                        documentId, ex.getStatusCode(), trim(ex.getResponseBodyAsString(), 200));
+                return;
+            }
+            log.error("[知识库管理] 删除向量索引失败 documentId={} status={} body={} error={}",
+                    documentId, ex.getStatusCode(), trim(ex.getResponseBodyAsString(), 200), ex.getMessage(), ex);
+            throw new IllegalStateException("Failed to delete vector index for document: " + documentId, ex);
         } catch (RestClientException ex) {
+            log.error("[知识库管理] 删除向量索引调用异常 documentId={} error={}", documentId, ex.getMessage(), ex);
             throw new IllegalStateException("Failed to delete vector index for document: " + documentId, ex);
         }
+    }
+
+    private static boolean isVectorDocumentMissing(RestClientResponseException ex) {
+        if (ex == null) {
+            return false;
+        }
+        int status = ex.getStatusCode().value();
+        if (status == 404) {
+            return true;
+        }
+        String message = ((ex.getResponseBodyAsString() == null ? "" : ex.getResponseBodyAsString()) + " " + ex.getMessage())
+                .toLowerCase();
+        return message.contains("not found")
+                || message.contains("no data")
+                || message.contains("no rows")
+                || message.contains("does not exist")
+                || message.contains("not exist")
+                || message.contains("missing")
+                || message.contains("未找到")
+                || message.contains("不存在")
+                || message.contains("没有找到");
+    }
+
+    private void refreshDirectoryDocCount(String directoryId) {
+        if (directoryId == null || directoryId.isBlank()) {
+            return;
+        }
+        directoryRepo.findByIdAndDeletedFalse(directoryId).ifPresent(directory -> {
+            int actualCount = Math.toIntExact(documentRepo.countByDirectoryId(directoryId));
+            directory.setDocCount(Math.max(0, actualCount));
+            directory.setUpdatedAt(Instant.now());
+            directoryRepo.save(directory);
+            log.info("[知识库管理] 目录文档数量已刷新 directoryId={} actualDocCount={}", directoryId, actualCount);
+        });
     }
 
     @Override
@@ -526,7 +639,7 @@ public class JpaKnowledgeAdminService implements KnowledgeAdminService {
         KbDocumentFileEntity file = documentFileRepo.findTop1ByDocumentIdOrderByIdDesc(documentId)
                 .orElseThrow(() -> new IllegalArgumentException("document file not found: " + documentId));
 
-        String text = tryReadText(file.getFileName(), file.getContentType(), file.getContent());
+        String text = tryReadText(file.getFileName(), file.getContentType(), loadFileContent(file));
         if (text == null) {
             Map<String, Integer> config = request.config() == null ? Map.of() : request.config();
             List<PreviewBlockDto> previews = List.of(
@@ -554,6 +667,8 @@ public class JpaKnowledgeAdminService implements KnowledgeAdminService {
     @Override
     @Transactional
     public DocumentSaveResponse saveDocument(DocumentSaveRequest request) {
+        log.info("[知识库管理] 开始保存知识 documentId={} directoryId={} fileName={} ruleType={} config={}",
+                request.documentId(), request.directoryId(), request.fileName(), request.ruleType(), request.config());
         KbDirectoryEntity dir = directoryRepo.findByIdAndDeletedFalse(request.directoryId())
                 .orElseThrow(() -> new IllegalArgumentException("Directory not found: " + request.directoryId()));
 
@@ -581,7 +696,7 @@ public class JpaKnowledgeAdminService implements KnowledgeAdminService {
 
         // Persist segments after save (requirement: do not store segments at upload time).
         documentFileRepo.findTop1ByDocumentIdOrderByIdDesc(docId).ifPresent(file -> {
-            List<String> blocks = buildSegmentBlocks(file.getFileName(), file.getContentType(), file.getContent());
+            List<String> blocks = buildSegmentBlocks(file.getFileName(), file.getContentType(), loadFileContent(file));
             persistSegments(docId, blocks);
         });
 
@@ -596,6 +711,8 @@ public class JpaKnowledgeAdminService implements KnowledgeAdminService {
             dir.setUpdatedAt(Instant.now());
             directoryRepo.save(dir);
         }
+        log.info("[知识库管理] 保存知识完成 documentId={} directoryId={} isNew={} previousStatus={} previousDirectoryId={} counted={}",
+                request.documentId(), request.directoryId(), isNew, previousStatus, previousDirectoryId, shouldCount);
 
         return new DocumentSaveResponse(
                 request.documentId(),
@@ -607,6 +724,8 @@ public class JpaKnowledgeAdminService implements KnowledgeAdminService {
     @Override
     @Transactional
     public DocumentPublishResponse publishDocument(DocumentPublishRequest request) {
+        log.info("[知识库管理] 开始发布知识 documentId={} directoryId={} ruleType={} config={}",
+                request.documentId(), request.directoryId(), request.ruleType(), request.config());
         directoryRepo.findByIdAndDeletedFalse(request.directoryId())
                 .orElseThrow(() -> new IllegalArgumentException("Directory not found: " + request.directoryId()));
         if (!documentRepo.existsByDirectoryId(request.directoryId())) {
@@ -654,6 +773,8 @@ public class JpaKnowledgeAdminService implements KnowledgeAdminService {
         List<KbDocumentSegmentMessage> segmentMessages = segmentRepo.findByDocumentIdAndDeletedFalseOrderBySegNoAsc(request.documentId()).stream()
                 .map(segment -> new KbDocumentSegmentMessage(segment.getSegNo(), segment.getContent()))
                 .toList();
+        log.info("[知识库管理] 发布消息准备完成 documentId={} directoryId={} version={} taskId={} chunks={} segments={}",
+                request.documentId(), request.directoryId(), version, task.getTaskId(), chunkMessages.size(), segmentMessages.size());
         rabbitTemplate.convertAndSend(
                 KbPublishMqConstants.EXCHANGE,
                 KbPublishMqConstants.ROUTING_KEY,
@@ -669,6 +790,8 @@ public class JpaKnowledgeAdminService implements KnowledgeAdminService {
                         chunkMessages
                 )
         );
+        log.info("[知识库管理] 发布消息已发送 documentId={} exchange={} routingKey={} version={} taskId={}",
+                request.documentId(), KbPublishMqConstants.EXCHANGE, KbPublishMqConstants.ROUTING_KEY, version, task.getTaskId());
 
         return new DocumentPublishResponse(
                 request.documentId(),
@@ -689,6 +812,7 @@ public class JpaKnowledgeAdminService implements KnowledgeAdminService {
                 e.getId(),
                 e.getDirectoryId(),
                 e.getSourceName(),
+                buildDocumentFileUrl(e.getId()),
                 e.getStatus(),
                 rule.ruleType(),
                 rule.config(),
@@ -968,6 +1092,7 @@ public class JpaKnowledgeAdminService implements KnowledgeAdminService {
         }
         segmentRepo.deleteByDocumentId(documentId);
         if (segments == null || segments.isEmpty()) {
+            log.info("[知识库管理] 文档没有可持久化分段，已清理旧分段 documentId={}", documentId);
             return;
         }
         Instant now = Instant.now();
@@ -983,6 +1108,7 @@ public class JpaKnowledgeAdminService implements KnowledgeAdminService {
             e.setDeleted(false);
             segmentRepo.save(e);
         }
+        log.info("[知识库管理] 文档分段已持久化 documentId={} segmentCount={}", documentId, segNo - 1);
     }
 
     private void persistChunks(String documentId, String directoryId, ChunkRuleType ruleType, Map<String, Integer> config) {
@@ -993,15 +1119,19 @@ public class JpaKnowledgeAdminService implements KnowledgeAdminService {
         KbDocumentFileEntity file = documentFileRepo.findTop1ByDocumentIdOrderByIdDesc(documentId)
                 .orElseThrow(() -> new IllegalArgumentException("document file not found: " + documentId));
 
-        String text = tryReadText(file.getFileName(), file.getContentType(), file.getContent());
+        String text = tryReadText(file.getFileName(), file.getContentType(), loadFileContent(file));
         if (text == null || text.isBlank()) {
             // Keep db clean: do not create empty chunks for unsupported files.
             chunkRepo.deleteByDocumentId(documentId);
+            log.warn("[知识库管理] 文档未解析出可分片文本，已清理旧分片 documentId={} fileName={} contentType={}",
+                    documentId, file.getFileName(), file.getContentType());
             return;
         }
 
         List<FrontIndexChunk> chunks = buildFrontIndexSourceChunks(ruleType, config, List.of(text));
         chunkRepo.deleteByDocumentId(documentId);
+        log.info("[知识库管理] 开始持久化文档分片 documentId={} directoryId={} ruleType={} generatedChunks={} textLength={}",
+                documentId, directoryId, ruleType, chunks.size(), text.length());
 
         Instant now = Instant.now();
         Map<String, String> parentRefToId = new java.util.HashMap<>();
@@ -1031,6 +1161,8 @@ public class JpaKnowledgeAdminService implements KnowledgeAdminService {
             c.setDeleted(false);
             chunkRepo.save(c);
         }
+        log.info("[知识库管理] 文档分片已持久化 documentId={} directoryId={} savedChunks={} ruleType={}",
+                documentId, directoryId, chunkRepo.countByDocumentIdAndDeletedFalse(documentId), ruleType);
     }
 
     private static List<FrontIndexChunk> buildFrontIndexSourceChunks(ChunkRuleType ruleType, Map<String, Integer> config, List<String> segments) {
@@ -1060,6 +1192,16 @@ public class JpaKnowledgeAdminService implements KnowledgeAdminService {
             return "元数据索引 " + orderNo;
         }
         return "源块 " + orderNo;
+    }
+
+    private byte[] loadFileContent(KbDocumentFileEntity file) {
+        return documentFileStorage.load(file);
+    }
+
+    private static String buildDocumentFileUrl(String documentId) {
+        return documentId == null || documentId.isBlank()
+                ? null
+                : DOCUMENT_FILE_PATH_TEMPLATE.formatted(documentId);
     }
 
     private static List<String> buildSegmentBlocks(String fileName, String contentType, byte[] content) {

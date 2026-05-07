@@ -5,6 +5,8 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.sn.platform.ai.internal.dto.index.DeleteIndexResponse;
 import org.sn.platform.ai.internal.dto.index.IndexChunkDto;
 import org.sn.platform.ai.internal.dto.index.PublishTaskIndexRequest;
@@ -24,6 +26,8 @@ import org.springframework.stereotype.Service;
  */
 @Service
 public class VectorIndexService {
+
+    private static final Logger log = LoggerFactory.getLogger(VectorIndexService.class);
 
     public static final String META_KB_ID = "knowledgeBaseId";
     public static final String META_DIRECTORY_ID = "directoryId";
@@ -48,10 +52,20 @@ public class VectorIndexService {
 
     public PublishTaskIndexResponse indexPublishTask(PublishTaskIndexRequest request) {
         if (vectorStore.isEmpty()) {
+            log.info("[向量索引服务] 向量库未启用，跳过索引入库 documentId={} directoryId={} publishVersion={}",
+                    request.documentId(), request.directoryId(), request.publishVersion());
             return new PublishTaskIndexResponse(0, "SKIPPED(vectorstore disabled)");
         }
 
         List<IndexChunkDto> effectiveChunks = resolveChunks(request);
+        log.info("[向量索引服务] 开始索引入库 documentId={} directoryId={} knowledgeBaseId={} publishVersion={} ruleType={} sourceChunks={} effectiveChunks={}",
+                request.documentId(),
+                request.directoryId(),
+                request.knowledgeBaseId(),
+                request.publishVersion(),
+                request.chunkRuleType(),
+                request.chunks() == null ? 0 : request.chunks().size(),
+                effectiveChunks.size());
         List<Document> docs = new ArrayList<>();
         for (IndexChunkDto chunk : effectiveChunks) {
             Map<String, Object> metadata = new HashMap<>();
@@ -79,19 +93,24 @@ public class VectorIndexService {
         }
 
         vectorStore.get().add(docs);
+        log.info("[向量索引服务] 索引入库完成 documentId={} directoryId={} indexedCount={} publishVersion={}",
+                request.documentId(), request.directoryId(), docs.size(), request.publishVersion());
         return new PublishTaskIndexResponse(docs.size(), "OK");
     }
 
     public DeleteIndexResponse deleteByDocumentId(String documentId) {
         if (vectorStore.isEmpty()) {
+            log.info("[向量索引服务] 向量库未启用，跳过索引删除 documentId={}", documentId);
             return new DeleteIndexResponse(0, "SKIPPED(vectorstore disabled)");
         }
         String docId = documentId == null ? "" : documentId.trim();
         if (docId.isBlank()) {
             throw new IllegalStateException("documentId is required");
         }
+        log.info("[向量索引服务] 开始按文档删除索引 documentId={}", docId);
         FilterExpressionBuilder builder = new FilterExpressionBuilder();
         vectorStore.get().delete(builder.eq(META_DOCUMENT_ID, docId).build());
+        log.info("[向量索引服务] 按文档删除索引完成 documentId={}", docId);
         return new DeleteIndexResponse(0, "OK");
     }
 
@@ -100,6 +119,8 @@ public class VectorIndexService {
             if (strategy.supports(request.chunkRuleType())) {
                 List<IndexChunkDto> chunks = strategy.buildChunks(request);
                 if (!chunks.isEmpty()) {
+                    log.info("[向量索引服务] 前索引策略生效 documentId={} ruleType={} strategy={} generatedChunks={}",
+                            request.documentId(), request.chunkRuleType(), strategy.getClass().getSimpleName(), chunks.size());
                     return chunks;
                 }
             }

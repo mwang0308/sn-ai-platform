@@ -6,6 +6,7 @@ public record DocumentUploadResponse(
         String documentId,
         String directoryId,
         String fileName,
+        String fileFetchUrl,
         List<PreviewBlockDto> segments
 ) {
 }

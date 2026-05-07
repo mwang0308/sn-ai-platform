@@ -1,5 +1,6 @@
 package org.sn.platform.system.kb.persistence;
 
+import java.util.List;
 import java.util.Optional;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
@@ -8,6 +9,8 @@ import org.springframework.data.repository.query.Param;
 public interface KbDocumentFileRepository extends JpaRepository<KbDocumentFileEntity, Long> {
 
     Optional<KbDocumentFileEntity> findTop1ByDocumentIdOrderByIdDesc(String documentId);
+
+    List<KbDocumentFileEntity> findAllByDocumentIdOrderByIdDesc(String documentId);
 
     @Query(
             value = """

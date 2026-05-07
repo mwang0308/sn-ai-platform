@@ -33,6 +33,33 @@ PREPARE s FROM @stmt;
 EXECUTE s;
 DEALLOCATE PREPARE s;
 
+CREATE TABLE IF NOT EXISTS kb_document_file (
+    id BIGINT PRIMARY KEY AUTO_INCREMENT COMMENT '自增ID',
+    document_id VARCHAR(64) NOT NULL COMMENT '文档ID',
+    file_name VARCHAR(255) NOT NULL COMMENT '原始文件名',
+    content_type VARCHAR(128) COMMENT 'Content-Type',
+    file_size BIGINT NOT NULL DEFAULT 0 COMMENT '文件大小(bytes)',
+    sha256 VARCHAR(64) COMMENT '内容摘要(SHA256)',
+    storage_bucket VARCHAR(128) COMMENT '对象存储桶',
+    storage_object_key VARCHAR(512) COMMENT '对象存储对象Key',
+    content LONGBLOB COMMENT '文件内容',
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+    is_deleted TINYINT(1) NOT NULL DEFAULT 0 COMMENT '删除标记(0=未删,1=已删)'
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='文档原文件';
+
+SET @idx_exists := (
+    SELECT COUNT(1)
+    FROM information_schema.statistics
+    WHERE table_schema = DATABASE()
+      AND table_name = 'kb_document_file'
+      AND index_name = 'idx_kb_document_file_document_id'
+);
+SET @stmt := IF(@idx_exists = 0, 'CREATE INDEX idx_kb_document_file_document_id ON kb_document_file (document_id)', 'DO 0');
+PREPARE s FROM @stmt;
+EXECUTE s;
+DEALLOCATE PREPARE s;
+
 CREATE TABLE IF NOT EXISTS kb_document_segment (
     id BIGINT PRIMARY KEY AUTO_INCREMENT COMMENT '自增ID',
     document_id VARCHAR(64) NOT NULL COMMENT '文档ID',

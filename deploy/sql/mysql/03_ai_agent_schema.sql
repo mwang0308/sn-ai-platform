@@ -126,6 +126,12 @@ CREATE TABLE IF NOT EXISTS expense_case (
     session_id VARCHAR(64) COMMENT '会话ID',
     user_id VARCHAR(64) COMMENT '用户ID',
     status VARCHAR(32) NOT NULL COMMENT '状态',
+    claimed_amount DECIMAL(12,2) NULL COMMENT '用户申报金额',
+    cost_center VARCHAR(128) NULL COMMENT '成本中心',
+    image_info VARCHAR(4000) NULL COMMENT '影像信息/OCR/附件摘要',
+    expense_content VARCHAR(2000) NULL COMMENT '报账内容',
+    invoice_provided TINYINT(1) NULL COMMENT '是否已提供发票线索',
+    last_user_content VARCHAR(2000) NULL COMMENT '最近一次用户输入',
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
     updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
     is_deleted TINYINT(1) NOT NULL DEFAULT 0 COMMENT '删除标记(0=未删,1=已删)'

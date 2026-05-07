@@ -27,6 +27,15 @@ public class ExpenseCaseEntity {
     @Column(name = "claimed_amount", precision = 12, scale = 2)
     private BigDecimal claimedAmount;
 
+    @Column(name = "cost_center", length = 128)
+    private String costCenter;
+
+    @Column(name = "image_info", length = 4000)
+    private String imageInfo;
+
+    @Column(name = "expense_content", length = 2000)
+    private String expenseContent;
+
     @Column(name = "invoice_provided")
     private Boolean invoiceProvided;
 
@@ -101,6 +110,30 @@ public class ExpenseCaseEntity {
 
     public void setInvoiceProvided(Boolean invoiceProvided) {
         this.invoiceProvided = invoiceProvided;
+    }
+
+    public String getCostCenter() {
+        return costCenter;
+    }
+
+    public void setCostCenter(String costCenter) {
+        this.costCenter = costCenter;
+    }
+
+    public String getImageInfo() {
+        return imageInfo;
+    }
+
+    public void setImageInfo(String imageInfo) {
+        this.imageInfo = imageInfo;
+    }
+
+    public String getExpenseContent() {
+        return expenseContent;
+    }
+
+    public void setExpenseContent(String expenseContent) {
+        this.expenseContent = expenseContent;
     }
 
     public String getLastUserContent() {
