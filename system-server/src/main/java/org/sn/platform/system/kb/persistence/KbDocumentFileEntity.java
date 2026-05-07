@@ -5,7 +5,6 @@ import jakarta.persistence.Entity;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
-import jakarta.persistence.Lob;
 import jakarta.persistence.Table;
 import java.time.Instant;
 
@@ -37,10 +36,6 @@ public class KbDocumentFileEntity {
 
     @Column(name = "storage_object_key", length = 512)
     private String storageObjectKey;
-
-    @Lob
-    @Column(name = "content", columnDefinition = "LONGBLOB")
-    private byte[] content;
 
     @Column(name = "created_at", nullable = false)
     private Instant createdAt;
@@ -94,14 +89,6 @@ public class KbDocumentFileEntity {
 
     public void setSha256(String sha256) {
         this.sha256 = sha256;
-    }
-
-    public byte[] getContent() {
-        return content;
-    }
-
-    public void setContent(byte[] content) {
-        this.content = content;
     }
 
     public String getStorageBucket() {

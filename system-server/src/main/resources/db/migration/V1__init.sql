@@ -29,7 +29,6 @@ CREATE TABLE IF NOT EXISTS kb_document_file (
     sha256 VARCHAR(64) COMMENT '内容摘要(SHA256)',
     storage_bucket VARCHAR(128) COMMENT '对象存储桶',
     storage_object_key VARCHAR(512) COMMENT '对象存储对象Key',
-    content LONGBLOB COMMENT '文件内容',
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
     updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
     is_deleted TINYINT(1) NOT NULL DEFAULT 0 COMMENT '删除标记(0=未删,1=已删)'

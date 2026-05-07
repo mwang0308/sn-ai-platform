@@ -12,6 +12,7 @@ import org.sn.platform.ai.internal.dto.index.IndexChunkDto;
 import org.sn.platform.ai.internal.dto.index.PublishTaskIndexRequest;
 import org.sn.platform.ai.internal.dto.index.PublishTaskIndexResponse;
 import org.sn.platform.ai.internal.service.index.PublishIndexChunkStrategy;
+import org.sn.platform.common.kb.FrontIndexRuleType;
 import org.springframework.ai.document.Document;
 import org.springframework.ai.vectorstore.VectorStore;
 import org.springframework.ai.vectorstore.filter.FilterExpressionBuilder;
@@ -41,6 +42,7 @@ public class VectorIndexService {
     public static final String META_PARENT_CHUNK_ID = "parentChunkId";
     public static final String META_CHUNK_ORDER = "chunkOrder";
     public static final String META_SOURCE_CHUNK_ID = "sourceChunkId";
+    public static final String META_PARENT_TEXT = "parentText";
 
     private final Optional<VectorStore> vectorStore;
     private final List<PublishIndexChunkStrategy> chunkStrategies;
@@ -87,11 +89,13 @@ public class VectorIndexService {
             if (chunk.metadata() != null && !chunk.metadata().isEmpty()) {
                 metadata.putAll(chunk.metadata());
             }
+            sanitizeMetadataByRuleType(metadata, request.chunkRuleType());
 
             // 使用 chunkId 作为 Document.id，便于后续按 id 删除/重建索引。
             docs.add(new Document(chunk.chunkId(), chunk.chunkText(), metadata));
         }
 
+        purgeExistingDocumentIndex(request.documentId(), request.publishVersion());
         vectorStore.get().add(docs);
         log.info("[向量索引服务] 索引入库完成 documentId={} directoryId={} indexedCount={} publishVersion={}",
                 request.documentId(), request.directoryId(), docs.size(), request.publishVersion());
@@ -114,6 +118,17 @@ public class VectorIndexService {
         return new DeleteIndexResponse(0, "OK");
     }
 
+    private void purgeExistingDocumentIndex(String documentId, String publishVersion) {
+        String docId = documentId == null ? "" : documentId.trim();
+        if (docId.isBlank() || vectorStore.isEmpty()) {
+            return;
+        }
+        log.info("[向量索引服务] 准备清理文档旧索引 documentId={} publishVersion={}", docId, publishVersion);
+        FilterExpressionBuilder builder = new FilterExpressionBuilder();
+        vectorStore.get().delete(builder.eq(META_DOCUMENT_ID, docId).build());
+        log.info("[向量索引服务] 文档旧索引清理完成 documentId={} publishVersion={}", docId, publishVersion);
+    }
+
     private List<IndexChunkDto> resolveChunks(PublishTaskIndexRequest request) {
         for (PublishIndexChunkStrategy strategy : chunkStrategies) {
             if (strategy.supports(request.chunkRuleType())) {
@@ -133,5 +148,14 @@ public class VectorIndexService {
             return;
         }
         map.put(key, value);
+    }
+
+    private static void sanitizeMetadataByRuleType(Map<String, Object> metadata, String chunkRuleType) {
+        if (metadata == null || metadata.isEmpty()) {
+            return;
+        }
+        if (FrontIndexRuleType.PARENT_CHILD.name().equalsIgnoreCase(chunkRuleType)) {
+            metadata.remove(META_PARENT_TEXT);
+        }
     }
 }

@@ -3,6 +3,7 @@ package org.sn.platform.common.kb;
 import dev.langchain4j.data.document.Document;
 import dev.langchain4j.data.document.splitter.DocumentBySentenceSplitter;
 import dev.langchain4j.data.segment.TextSegment;
+
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -12,6 +13,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+
 import org.springframework.ai.transformer.splitter.TokenTextSplitter;
 
 /**
@@ -38,17 +40,6 @@ public final class FrontIndexChunkBuilders {
         return switch (actualType) {
             case SUMMARY, HYPOTHETICAL_QUESTION, METADATA -> sourceChunks(segments, safeConfig, "source");
             case PARENT_CHILD -> parentChildSourceChunks(segments, safeConfig);
-        };
-    }
-
-    public static List<FrontIndexChunk> buildPreviewChunks(FrontIndexRuleType ruleType, List<String> segments, Map<String, Integer> config) {
-        FrontIndexRuleType actualType = actualType(ruleType);
-        Map<String, Integer> safeConfig = config == null ? Map.of() : config;
-        return switch (actualType) {
-            case SUMMARY -> summaryPreview(segments, safeConfig);
-            case PARENT_CHILD -> parentChildSourceChunks(segments, safeConfig);
-            case HYPOTHETICAL_QUESTION -> hypotheticalPreview(segments, safeConfig);
-            case METADATA -> metadataPreview(segments, safeConfig);
         };
     }
 

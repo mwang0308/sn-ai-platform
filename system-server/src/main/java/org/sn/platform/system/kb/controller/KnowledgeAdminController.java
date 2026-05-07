@@ -7,6 +7,7 @@ import org.sn.platform.system.kb.dto.DirectoryDto;
 import org.sn.platform.system.kb.dto.DocumentPublishRequest;
 import org.sn.platform.system.kb.dto.DocumentPublishResponse;
 import org.sn.platform.system.kb.dto.PublishTaskDto;
+import org.sn.platform.system.kb.dto.PublishTaskStatusUpdateRequest;
 import org.sn.platform.system.kb.dto.UpdateDirectoryRequest;
 import org.sn.platform.system.kb.dto.DocumentSaveRequest;
 import org.sn.platform.system.kb.dto.DocumentSaveResponse;
@@ -202,5 +203,10 @@ public class KnowledgeAdminController {
     @PostMapping("/documents/publish")
     public DocumentPublishResponse publishDocument(@Valid @RequestBody DocumentPublishRequest request) {
         return knowledgeAdminService.publishDocument(request);
+    }
+
+    @PostMapping("/internal/publish-tasks/status")
+    public void updatePublishTaskStatus(@Valid @RequestBody PublishTaskStatusUpdateRequest request) {
+        knowledgeAdminService.updatePublishTaskStatus(request);
     }
 }

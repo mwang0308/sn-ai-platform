@@ -6,6 +6,9 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.Map;
 import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -13,6 +16,7 @@ import org.sn.platform.ai.internal.config.RagIntentProperties;
 import org.sn.platform.ai.internal.dto.RagAnswerRequest;
 import org.sn.platform.ai.internal.dto.RagAnswerResponse;
 import org.sn.platform.ai.internal.dto.RagSource;
+import org.sn.platform.common.kb.FrontIndexRuleType;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.document.Document;
@@ -22,7 +26,10 @@ import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
 import static org.sn.platform.ai.internal.service.VectorIndexService.META_DIRECTORY_ID;
+import static org.sn.platform.ai.internal.service.VectorIndexService.META_CHUNK_RULE_TYPE;
 import static org.sn.platform.ai.internal.service.VectorIndexService.META_DOCUMENT_ID;
+import static org.sn.platform.ai.internal.service.VectorIndexService.META_PARENT_CHUNK_ID;
+import static org.sn.platform.ai.internal.service.VectorIndexService.META_PARENT_TEXT;
 import static org.sn.platform.ai.internal.service.VectorIndexService.META_PAGE_NO;
 import static org.sn.platform.ai.internal.service.VectorIndexService.META_SOURCE_NAME;
 import static org.sn.platform.ai.internal.service.RagIntentDecisionService.QueryMode.DIRECT_LLM;
@@ -72,7 +79,7 @@ public class RagAgentService {
         log.info("[RagAgent] 检索完成 sessionId={} retrievedCount={} bestScore={}",
                 request.sessionId(), retrieved.size(), bestScore(retrieved));
 
-        List<RagSource> sources = retrieved.stream().map(this::toSource).toList();
+        List<RagSource> sources = buildSources(retrieved);
 
         // 兜底规则（方案文档 8.4 / 9.2）：召回不足/置信度低时不要强答，优先建议转人工。
         boolean looksLikeComplaint = containsAny(question, "投诉", "不满", "生气", "急", "马上", "立刻", "紧急");
@@ -80,7 +87,7 @@ public class RagAgentService {
         boolean kbLowConfidence = shouldSearchKb && !retrieved.isEmpty() && bestScore != null && bestScore < 0.40;
 
         // 第二步：回答生成。命中知识库时走“知识库上下文 + 大模型生成”；未命中时降级到大模型直答。
-        String answer = generateAnswer(question, retrieved, sources);
+        String answer = generateAnswer(question, sources);
         boolean llmDirectFallback = !shouldSearchKb || retrieved.isEmpty();
         boolean needHuman = looksLikeComplaint;
         double confidence = bestScore != null ? clamp01(bestScore) : (llmDirectFallback ? 0.68 : (kbLowConfidence ? 0.45 : 0.55));
@@ -102,12 +109,51 @@ public class RagAgentService {
         );
     }
 
+    private List<RagSource> buildSources(List<Document> docs) {
+        if (docs == null || docs.isEmpty()) {
+            return List.of();
+        }
+        Map<String, RagSourceAccumulator> unique = new LinkedHashMap<>();
+        for (Document doc : docs) {
+            String key = buildSourceKey(doc);
+            unique.computeIfAbsent(key, ignored -> new RagSourceAccumulator(doc)).add(doc);
+        }
+        return unique.values().stream()
+                .map(RagSourceAccumulator::toSource)
+                .toList();
+    }
+
     private RagSource toSource(Document doc) {
         String sourceName = asString(doc.getMetadata().get(META_SOURCE_NAME));
         String directoryId = asString(doc.getMetadata().get(META_DIRECTORY_ID));
         String documentId = asString(doc.getMetadata().get(META_DOCUMENT_ID));
         Integer pageNo = asInt(doc.getMetadata().get(META_PAGE_NO));
-        return new RagSource(sourceName, doc.getText(), directoryId, documentId, pageNo);
+        String chunkText = resolveSourceChunkText(doc);
+        return new RagSource(sourceName, chunkText, directoryId, documentId, pageNo);
+    }
+
+    private String buildSourceKey(Document doc) {
+        String chunkRuleType = asString(doc.getMetadata().get(META_CHUNK_RULE_TYPE));
+        if (isParentChildRule(chunkRuleType)) {
+            String parentChunkId = asString(doc.getMetadata().get(META_PARENT_CHUNK_ID));
+            String documentId = asString(doc.getMetadata().get(META_DOCUMENT_ID));
+            return firstNonBlank(parentChunkId, firstNonBlank(documentId, safeTrim(doc.getText(), 64)));
+        }
+        RagSource source = toSource(doc);
+        return source.documentId() + "::" + safeTrim(source.chunkText(), 64);
+    }
+
+    private String resolveSourceChunkText(Document doc) {
+        String chunkRuleType = asString(doc.getMetadata().get(META_CHUNK_RULE_TYPE));
+        if (isParentChildRule(chunkRuleType)) {
+            return doc.getText();
+        }
+        String parentText = asString(doc.getMetadata().get(META_PARENT_TEXT));
+        return StringUtils.hasText(parentText) ? parentText : doc.getText();
+    }
+
+    private boolean isParentChildRule(String chunkRuleType) {
+        return FrontIndexRuleType.PARENT_CHILD.name().equalsIgnoreCase(chunkRuleType);
     }
 
     private static Double bestScore(List<Document> docs) {
@@ -133,6 +179,10 @@ public class RagAgentService {
 
     private static String asString(Object o) {
         return o == null ? null : String.valueOf(o);
+    }
+
+    private static String firstNonBlank(String first, String fallback) {
+        return StringUtils.hasText(first) ? first : fallback;
     }
 
     private static Integer asInt(Object o) {
@@ -167,10 +217,40 @@ public class RagAgentService {
         return false;
     }
 
-    private String generateAnswer(String question, List<Document> retrieved, List<RagSource> sources) {
+    private final class RagSourceAccumulator {
+
+        private final String sourceName;
+        private final String directoryId;
+        private final String documentId;
+        private final Integer pageNo;
+        private final LinkedHashSet<String> textParts = new LinkedHashSet<>();
+
+        private RagSourceAccumulator(Document doc) {
+            RagSource source = RagAgentService.this.toSource(doc);
+            this.sourceName = source.sourceName();
+            this.directoryId = source.directoryId();
+            this.documentId = source.documentId();
+            this.pageNo = source.pageNo();
+        }
+
+        private RagSourceAccumulator add(Document doc) {
+            String text = resolveSourceChunkText(doc);
+            if (StringUtils.hasText(text)) {
+                textParts.add(text.trim());
+            }
+            return this;
+        }
+
+        private RagSource toSource() {
+            String chunkText = textParts.isEmpty() ? "" : String.join("\n\n", textParts);
+            return new RagSource(sourceName, chunkText, directoryId, documentId, pageNo);
+        }
+    }
+
+    private String generateAnswer(String question, List<RagSource> sources) {
         String systemPrompt;
         String userPrompt;
-        if (retrieved == null || retrieved.isEmpty()) {
+        if (sources == null || sources.isEmpty()) {
             systemPrompt = """
                     你是企业智能客服助手。
                     当前知识库没有检索到可用片段，请直接基于你的通用知识回答用户问题。
@@ -207,7 +287,7 @@ public class RagAgentService {
         } catch (Exception ex) {
             log.warn("[RagAgent] 大模型生成失败，回退模板回答 error={} question={}", ex.getMessage(), safeTrim(question, 160));
         }
-        return buildTemplateFallback(question, retrieved);
+        return buildTemplateFallback(question, sources);
     }
 
     private String callModelWithTimeout(String systemPrompt, String userPrompt)
@@ -222,12 +302,12 @@ public class RagAgentService {
         }
     }
 
-    private String buildTemplateFallback(String question, List<Document> retrieved) {
-        String contextPreview = retrieved == null || retrieved.isEmpty()
+    private String buildTemplateFallback(String question, List<RagSource> sources) {
+        String contextPreview = sources == null || sources.isEmpty()
                 ? "（未检索到有效片段，已回退到模板答复）"
-                : retrieved.stream()
+                : sources.stream()
                 .limit(3)
-                .map(d -> "- " + safeTrim(d.getText(), 180))
+                .map(s -> "- " + safeTrim(s.chunkText(), 180))
                 .collect(Collectors.joining("\n"));
         return "问题：" + question + "\n\n参考信息：\n" + contextPreview
                 + "\n\n当前大模型回答失败。若这是企业内部流程问题，请补充更多上下文或转人工处理。";

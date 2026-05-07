@@ -33,6 +33,7 @@
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <maven.compiler.release>${java.version}</maven.compiler.release>
         <lombok.version>1.18.34</lombok.version>
+        <fastjson2.version>2.0.61</fastjson2.version>
         <!-- Spring Cloud / Spring Cloud Alibaba -->
         <spring-cloud.version>2023.0.6</spring-cloud.version>
         <spring-cloud-alibaba.version>2023.0.3.4</spring-cloud-alibaba.version>

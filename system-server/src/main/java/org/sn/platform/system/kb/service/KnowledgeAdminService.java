@@ -19,6 +19,7 @@ import org.sn.platform.system.kb.dto.HotwordRecordRequest;
 import org.sn.platform.system.kb.dto.HotwordRecordResponse;
 import org.sn.platform.system.kb.dto.LatestSavedDocumentDto;
 import org.sn.platform.system.kb.dto.PublishTaskDto;
+import org.sn.platform.system.kb.dto.PublishTaskStatusUpdateRequest;
 import org.sn.platform.system.kb.dto.RetrievalStrategyDto;
 import org.sn.platform.system.kb.dto.SaveRetrievalStrategyRequest;
 import org.sn.platform.system.kb.dto.UpdateDirectoryRequest;
@@ -76,4 +77,6 @@ public interface KnowledgeAdminService {
     DocumentSaveResponse saveDocument(DocumentSaveRequest request);
 
     DocumentPublishResponse publishDocument(DocumentPublishRequest request);
+
+    void updatePublishTaskStatus(PublishTaskStatusUpdateRequest request);
 }

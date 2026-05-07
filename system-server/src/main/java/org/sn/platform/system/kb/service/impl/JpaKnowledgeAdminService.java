@@ -1,20 +1,43 @@
 package org.sn.platform.system.kb.service.impl;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.ibm.icu.text.BreakIterator;
 
 import java.io.ByteArrayInputStream;
+import java.io.BufferedReader;
+import java.io.IOException;
+import java.io.StringReader;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 import java.security.MessageDigest;
+import java.util.concurrent.TimeUnit;
 import java.util.HexFormat;
 
+import org.apache.pdfbox.pdmodel.PDDocument;
+import org.apache.pdfbox.text.PDFTextStripper;
+import org.apache.pdfbox.text.TextPosition;
+import org.apache.poi.hwpf.HWPFDocument;
+import org.apache.poi.hwpf.usermodel.Paragraph;
+import org.apache.poi.hwpf.usermodel.Range;
+import org.apache.poi.hwpf.usermodel.Table;
+import org.apache.poi.hwpf.usermodel.TableIterator;
+import org.apache.poi.xwpf.usermodel.IBodyElement;
+import org.apache.poi.xwpf.usermodel.XWPFDocument;
+import org.apache.poi.xwpf.usermodel.XWPFParagraph;
+import org.apache.poi.xwpf.usermodel.XWPFTable;
+import org.apache.poi.xwpf.usermodel.XWPFTableCell;
+import org.apache.poi.xwpf.usermodel.XWPFTableRow;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.apache.tika.metadata.Metadata;
@@ -31,6 +54,7 @@ import org.sn.platform.common.mq.KbPublishIndexMessage;
 import org.sn.platform.common.mq.KbPublishMqConstants;
 import org.sn.platform.system.kb.dto.ChunkPreviewRequest;
 import org.sn.platform.system.kb.dto.ChunkPreviewResponse;
+import org.sn.platform.system.kb.dto.ChunkingMode;
 import org.sn.platform.system.kb.dto.ChunkRuleType;
 import org.sn.platform.system.kb.dto.CreateDirectoryRequest;
 import org.sn.platform.system.kb.dto.DirectoryDto;
@@ -43,12 +67,14 @@ import org.sn.platform.system.kb.dto.DocumentFilePayload;
 import org.sn.platform.system.kb.dto.DocumentSegmentDto;
 import org.sn.platform.system.kb.dto.DocumentUploadRequest;
 import org.sn.platform.system.kb.dto.DocumentUploadResponse;
+import org.sn.platform.system.kb.dto.FileRetrievalMode;
 import org.sn.platform.system.kb.dto.HotwordDto;
 import org.sn.platform.system.kb.dto.HotwordRecordRequest;
 import org.sn.platform.system.kb.dto.HotwordRecordResponse;
 import org.sn.platform.system.kb.dto.LatestSavedDocumentDto;
 import org.sn.platform.system.kb.dto.PreviewBlockDto;
 import org.sn.platform.system.kb.dto.PublishTaskDto;
+import org.sn.platform.system.kb.dto.PublishTaskStatusUpdateRequest;
 import org.sn.platform.system.kb.dto.RetrievalStrategyDto;
 import org.sn.platform.system.kb.dto.SaveRetrievalStrategyRequest;
 import org.sn.platform.system.kb.dto.UpdateDirectoryRequest;
@@ -90,6 +116,9 @@ import org.xml.sax.SAXException;
 public class JpaKnowledgeAdminService implements KnowledgeAdminService {
 
     private static final String DOCUMENT_FILE_PATH_TEMPLATE = "/api/kb/documents/%s/file";
+    private static final String MINERU_EXECUTABLE_ENV = "MINERU_OPEN_API_BIN";
+    private static final String DEFAULT_MINERU_EXECUTABLE = "C:\\Users\\Administrator.DESKTOP-1LC6Q5F\\.mineru\\bin\\mineru-open-api.exe";
+    private static final long MINERU_TIMEOUT_SECONDS = 90L;
 
     private static final Logger log = LoggerFactory.getLogger(JpaKnowledgeAdminService.class);
 
@@ -409,7 +438,6 @@ public class JpaKnowledgeAdminService implements KnowledgeAdminService {
         DocumentFileStorage.StoredObject storedObject = documentFileStorage.store(docId, fileName, file.getContentType(), content);
         f.setStorageBucket(storedObject.bucket());
         f.setStorageObjectKey(storedObject.objectKey());
-        f.setContent(null);
         f.setCreatedAt(now);
         f.setUpdatedAt(now);
         documentFileRepo.save(f);
@@ -490,7 +518,14 @@ public class JpaKnowledgeAdminService implements KnowledgeAdminService {
         List<PreviewBlockDto> out = new ArrayList<>();
         int i = 1;
         for (KbChunkEntity c : chunks) {
-            out.add(new PreviewBlockDto(previewTitle(c.getChunkRuleType(), c.getChunkRole(), i), c.getChunkText() == null ? "" : c.getChunkText()));
+            String role = c.getChunkRole();
+            String parentRef = "parent".equalsIgnoreCase(role) ? c.getId() : c.getParentChunkId();
+            out.add(new PreviewBlockDto(
+                    previewTitle(c.getChunkRuleType(), role, i),
+                    c.getChunkText() == null ? "" : c.getChunkText(),
+                    role,
+                    parentRef
+            ));
             i++;
         }
         return out;
@@ -639,36 +674,48 @@ public class JpaKnowledgeAdminService implements KnowledgeAdminService {
         KbDocumentFileEntity file = documentFileRepo.findTop1ByDocumentIdOrderByIdDesc(documentId)
                 .orElseThrow(() -> new IllegalArgumentException("document file not found: " + documentId));
 
-        String text = tryReadText(file.getFileName(), file.getContentType(), loadFileContent(file));
+        byte[] content = loadFileContent(file);
+        boolean usePdfStructuredBlocks = shouldUsePdfStructuredBlocks(request.chunkingMode(), file.getFileName(), file.getContentType());
+        List<String> structuredBlocks = usePdfStructuredBlocks
+                ? extractStructuredBlocks(file.getFileName(), file.getContentType(), content)
+                : List.of();
+        String text = resolveChunkingText(file.getFileName(), file.getContentType(), content, structuredBlocks, usePdfStructuredBlocks);
         if (text == null) {
-            Map<String, Integer> config = request.config() == null ? Map.of() : request.config();
+            Map<String, Object> config = request.config() == null ? Map.of() : request.config();
             List<PreviewBlockDto> previews = List.of(
                     new PreviewBlockDto("chunk-1", "当前文件类型暂不支持分片预览：" + file.getFileName()),
                     new PreviewBlockDto("chunk-2", "contentType=" + (file.getContentType() == null ? "-" : file.getContentType())),
                     new PreviewBlockDto("chunk-3", "你仍然可以保存并发布；后续可扩展 PDF/DOCX 解析器。")
             );
-            return new ChunkPreviewResponse(documentId, request.ruleType(), config, previews, previews.size());
+            return new ChunkPreviewResponse(
+                    documentId,
+                    request.chunkingMode(),
+                    request.frontIndexType(),
+                    request.fileRetrievalMode(),
+                    config,
+                    previews,
+                    previews.size()
+            );
         }
 
-        Map<String, Integer> config = request.config() == null ? Map.of() : request.config();
-        List<FrontIndexChunk> chunks = buildFrontIndexPreviewChunks(request.ruleType(), config, List.of(text));
-        List<PreviewBlockDto> previews = new ArrayList<>();
-        int limit = Math.min(9, chunks.size());
-        for (int i = 0; i < limit; i++) {
-            FrontIndexChunk chunk = chunks.get(i);
-            previews.add(new PreviewBlockDto(previewTitle(request.ruleType() == null ? null : request.ruleType().name(), chunk.chunkRole(), i + 1), chunk.text()));
-        }
-        if (chunks.size() > limit) {
-            previews.add(new PreviewBlockDto("...", "还有 " + (chunks.size() - limit) + " 个分片未展示（已按规则生成，预览仅截取前 " + limit + " 个）"));
-        }
-        return new ChunkPreviewResponse(documentId, request.ruleType(), config, previews, chunks.size());
+        Map<String, Object> config = request.config() == null ? Map.of() : request.config();
+        List<PreviewBlockDto> previews = buildChunkPreviewBlocks(request.chunkingMode(), config, text, structuredBlocks);
+        return new ChunkPreviewResponse(
+                documentId,
+                request.chunkingMode(),
+                request.frontIndexType(),
+                request.fileRetrievalMode(),
+                config,
+                previews,
+                previews.size()
+        );
     }
 
     @Override
     @Transactional
     public DocumentSaveResponse saveDocument(DocumentSaveRequest request) {
-        log.info("[知识库管理] 开始保存知识 documentId={} directoryId={} fileName={} ruleType={} config={}",
-                request.documentId(), request.directoryId(), request.fileName(), request.ruleType(), request.config());
+        log.info("[知识库管理] 开始保存知识 documentId={} directoryId={} fileName={} chunkingMode={} frontIndexType={} fileRetrievalMode={} config={}",
+                request.documentId(), request.directoryId(), request.fileName(), request.chunkingMode(), request.frontIndexType(), request.fileRetrievalMode(), request.config());
         KbDirectoryEntity dir = directoryRepo.findByIdAndDeletedFalse(request.directoryId())
                 .orElseThrow(() -> new IllegalArgumentException("Directory not found: " + request.directoryId()));
 
@@ -689,10 +736,10 @@ public class JpaKnowledgeAdminService implements KnowledgeAdminService {
         documentRepo.save(doc);
         final String docId = doc.getId();
 
-        persistChunkRule(docId, request.ruleType(), request.config());
+        persistChunkRule(docId, request.chunkingMode(), request.frontIndexType(), request.fileRetrievalMode(), request.config());
 
-        // Persist chunks based on the saved rule/config.
-        persistChunks(docId, request.directoryId(), request.ruleType(), request.config());
+        // Persist source chunks based on the selected chunking mode so preview/save/publish stay aligned.
+        persistChunks(docId, request.directoryId(), request.chunkingMode(), request.config());
 
         // Persist segments after save (requirement: do not store segments at upload time).
         documentFileRepo.findTop1ByDocumentIdOrderByIdDesc(docId).ifPresent(file -> {
@@ -724,8 +771,8 @@ public class JpaKnowledgeAdminService implements KnowledgeAdminService {
     @Override
     @Transactional
     public DocumentPublishResponse publishDocument(DocumentPublishRequest request) {
-        log.info("[知识库管理] 开始发布知识 documentId={} directoryId={} ruleType={} config={}",
-                request.documentId(), request.directoryId(), request.ruleType(), request.config());
+        log.info("[知识库管理] 开始发布知识 documentId={} directoryId={} chunkingMode={} frontIndexType={} fileRetrievalMode={} config={}",
+                request.documentId(), request.directoryId(), request.chunkingMode(), request.frontIndexType(), request.fileRetrievalMode(), request.config());
         directoryRepo.findByIdAndDeletedFalse(request.directoryId())
                 .orElseThrow(() -> new IllegalArgumentException("Directory not found: " + request.directoryId()));
         if (!documentRepo.existsByDirectoryId(request.directoryId())) {
@@ -734,15 +781,17 @@ public class JpaKnowledgeAdminService implements KnowledgeAdminService {
         if (!documentRepo.existsByIdAndDirectoryId(request.documentId(), request.directoryId())) {
             throw new IllegalArgumentException("Document not found in directory: " + request.documentId());
         }
-        if (!chunkRepo.existsByDocumentIdAndDeletedFalse(request.documentId())) {
-            throw new IllegalStateException("Document has no chunks, cannot publish: " + request.documentId());
-        }
-
         // 标记文档状态
         KbDocumentEntity doc = documentRepo.findById(request.documentId())
                 .orElseThrow(() -> new IllegalArgumentException("document not found: " + request.documentId()));
-        if (doc.getStatus() == null || !"SAVED".equalsIgnoreCase(doc.getStatus())) {
-            throw new IllegalStateException("Document not saved, cannot publish: " + request.documentId());
+        String currentStatus = doc.getStatus() == null ? "" : doc.getStatus().trim();
+        if (!"SAVED".equalsIgnoreCase(currentStatus) && !"PUBLISHED".equalsIgnoreCase(currentStatus)) {
+            throw new IllegalStateException("Document status does not allow publish: " + request.documentId() + " status=" + currentStatus);
+        }
+        persistChunkRule(request.documentId(), request.chunkingMode(), request.frontIndexType(), request.fileRetrievalMode(), request.config());
+        persistChunks(request.documentId(), request.directoryId(), request.chunkingMode(), request.config());
+        if (!chunkRepo.existsByDocumentIdAndDeletedFalse(request.documentId())) {
+            throw new IllegalStateException("Document has no chunks, cannot publish: " + request.documentId());
         }
         doc.setStatus("PUBLISHING");
         doc.setUpdatedAt(Instant.now());
@@ -779,13 +828,14 @@ public class JpaKnowledgeAdminService implements KnowledgeAdminService {
                 KbPublishMqConstants.EXCHANGE,
                 KbPublishMqConstants.ROUTING_KEY,
                 new KbPublishIndexMessage(
+                        task.getTaskId(),
                         request.directoryId(),
                         request.directoryId(),
                         request.documentId(),
                         doc.getSourceName(),
                         version,
-                        request.ruleType().name(),
-                        request.config() == null ? Map.of() : request.config(),
+                        request.frontIndexType().name(),
+                        extractIntMap(request.config()),
                         segmentMessages,
                         chunkMessages
                 )
@@ -795,10 +845,36 @@ public class JpaKnowledgeAdminService implements KnowledgeAdminService {
 
         return new DocumentPublishResponse(
                 request.documentId(),
-                publishId,
+                task.getTaskId(),
                 "PROCESSING",
                 "知识已进入发布队列（已落库），后续将异步执行向量化入库。"
         );
+    }
+
+    @Override
+    @Transactional
+    public void updatePublishTaskStatus(PublishTaskStatusUpdateRequest request) {
+        String taskStatus = request.status() == null ? "" : request.status().trim().toUpperCase();
+        KbPublishTaskEntity task = publishTaskRepo.findById(request.taskId())
+                .orElseThrow(() -> new IllegalArgumentException("Publish task not found: " + request.taskId()));
+        KbDocumentEntity doc = documentRepo.findById(request.documentId())
+                .orElseThrow(() -> new IllegalArgumentException("Document not found: " + request.documentId()));
+
+        task.setStatus(taskStatus);
+        publishTaskRepo.save(task);
+
+        if ("SUCCESS".equals(taskStatus)) {
+            doc.setStatus("PUBLISHED");
+        } else if ("FAILED".equals(taskStatus)) {
+            doc.setStatus("SAVED");
+        } else {
+            doc.setStatus("PUBLISHING");
+        }
+        doc.setUpdatedAt(Instant.now());
+        documentRepo.save(doc);
+
+        log.info("[知识库管理] 发布任务状态已回写 taskId={} documentId={} taskStatus={} documentStatus={} message={}",
+                request.taskId(), request.documentId(), taskStatus, doc.getStatus(), trim(request.message(), 200));
     }
 
     private DirectoryDto toDto(KbDirectoryEntity e) {
@@ -814,8 +890,11 @@ public class JpaKnowledgeAdminService implements KnowledgeAdminService {
                 e.getSourceName(),
                 buildDocumentFileUrl(e.getId()),
                 e.getStatus(),
-                rule.ruleType(),
-                rule.config(),
+                rule.frontIndexType(),
+                rule.chunkingMode(),
+                rule.frontIndexType(),
+                rule.fileRetrievalMode(),
+                            rule.config(),
                 e.getCreatedAt(),
                 e.getUpdatedAt()
         );
@@ -830,6 +909,8 @@ public class JpaKnowledgeAdminService implements KnowledgeAdminService {
         return new RetrievalStrategyDto(
                 e.getStrategyCode(),
                 e.getName(),
+                e.getRetrievalMode(),
+                e.getFileRetrievalMode(),
                 e.getScopeLabel(),
                 e.getScopeType(),
                 e.getScopeId(),
@@ -849,17 +930,25 @@ public class JpaKnowledgeAdminService implements KnowledgeAdminService {
     private ChunkRuleSnapshot loadChunkRule(String documentId) {
         return chunkRuleRepo.findByIdAndDeletedFalse(documentId)
                 .map(rule -> {
-                    Map<String, Integer> config = parseIntMap(rule.getConfigJson());
+                    Map<String, Object> rawConfig = parseObjectMap(rule.getConfigJson());
                     return new ChunkRuleSnapshot(
+                            asText(rawConfig.get("chunkingMode"), "SIZE"),
                             rule.getRuleType(),
-                            config
+                            asText(rawConfig.get("fileRetrievalMode"), "SEGMENT_LOCATE"),
+                            rawConfig
                     );
                 })
-                .orElseGet(() -> new ChunkRuleSnapshot(null, Map.of()));
+                .orElseGet(() -> new ChunkRuleSnapshot("SIZE", null, "SEGMENT_LOCATE", Map.of()));
     }
 
-    private void persistChunkRule(String documentId, ChunkRuleType ruleType, Map<String, Integer> config) {
-        if (documentId == null || documentId.isBlank() || ruleType == null) {
+    private void persistChunkRule(
+            String documentId,
+            ChunkingMode chunkingMode,
+            ChunkRuleType frontIndexType,
+            FileRetrievalMode fileRetrievalMode,
+            Map<String, Object> config
+    ) {
+        if (documentId == null || documentId.isBlank() || frontIndexType == null) {
             return;
         }
         KbChunkRuleEntity rule = chunkRuleRepo.findById(documentId).orElse(null);
@@ -869,8 +958,12 @@ public class JpaKnowledgeAdminService implements KnowledgeAdminService {
             rule.setId(documentId);
             rule.setCreatedAt(now);
         }
-        rule.setRuleType(ruleType.name());
-        rule.setConfigJson(toJsonObject(config == null ? Map.of() : config));
+        rule.setRuleType(frontIndexType.name());
+        Map<String, Object> payload = new java.util.LinkedHashMap<>();
+        payload.put("chunkingMode", chunkingMode == null ? ChunkingMode.SIZE.name() : chunkingMode.name());
+        payload.put("fileRetrievalMode", fileRetrievalMode == null ? FileRetrievalMode.SEGMENT_LOCATE.name() : fileRetrievalMode.name());
+        payload.putAll(config == null ? Map.of() : config);
+        rule.setConfigJson(toJsonObject(payload));
         rule.setUpdatedAt(now);
         rule.setDeleted(false);
         chunkRuleRepo.save(rule);
@@ -881,6 +974,8 @@ public class JpaKnowledgeAdminService implements KnowledgeAdminService {
         KbRetrievalStrategyEntity e = new KbRetrievalStrategyEntity();
         e.setStrategyCode(request.strategyCode());
         e.setName(request.name());
+        e.setRetrievalMode(request.retrievalMode().name());
+        e.setFileRetrievalMode(request.fileRetrievalMode() == null ? null : request.fileRetrievalMode().name());
         e.setScopeLabel(buildScopeLabel(scopeType, request.scopeId()));
         e.setScopeType(scopeType);
         e.setScopeId(request.scopeId());
@@ -963,23 +1058,44 @@ public class JpaKnowledgeAdminService implements KnowledgeAdminService {
         }
     }
 
-    private Map<String, Integer> parseIntMap(String json) {
+    private Map<String, Object> parseObjectMap(String json) {
         if (json == null || json.isBlank()) {
             return Map.of();
         }
         try {
-            return objectMapper.readValue(json, objectMapper.getTypeFactory().constructMapType(Map.class, String.class, Integer.class));
+            return objectMapper.readValue(json, objectMapper.getTypeFactory().constructMapType(Map.class, String.class, Object.class));
         } catch (Exception ignored) {
             return Map.of();
         }
     }
 
-    private String toJsonObject(Map<String, Integer> map) {
+    private Map<String, Integer> extractIntMap(Map<String, ?> raw) {
+        if (raw == null || raw.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, Integer> out = new java.util.LinkedHashMap<>();
+        raw.forEach((key, value) -> {
+            if (value instanceof Number number) {
+                out.put(key, number.intValue());
+            }
+        });
+        return out;
+    }
+
+    private String toJsonObject(Map<String, ?> map) {
         try {
             return objectMapper.writeValueAsString(map == null ? Map.of() : map);
         } catch (Exception ignored) {
             return "{}";
         }
+    }
+
+    private static String asText(Object value, String defaultValue) {
+        if (value == null) {
+            return defaultValue;
+        }
+        String text = String.valueOf(value).trim();
+        return text.isBlank() ? defaultValue : text;
     }
 
     private String writeTags(List<String> tags) {
@@ -1014,8 +1130,10 @@ public class JpaKnowledgeAdminService implements KnowledgeAdminService {
     }
 
     private record ChunkRuleSnapshot(
-            String ruleType,
-            Map<String, Integer> config
+            String chunkingMode,
+            String frontIndexType,
+            String fileRetrievalMode,
+            Map<String, Object> config
     ) {
     }
 
@@ -1111,7 +1229,7 @@ public class JpaKnowledgeAdminService implements KnowledgeAdminService {
         log.info("[知识库管理] 文档分段已持久化 documentId={} segmentCount={}", documentId, segNo - 1);
     }
 
-    private void persistChunks(String documentId, String directoryId, ChunkRuleType ruleType, Map<String, Integer> config) {
+    private void persistChunks(String documentId, String directoryId, ChunkingMode chunkingMode, Map<String, Object> config) {
         if (documentId == null || documentId.isBlank()) {
             return;
         }
@@ -1119,7 +1237,12 @@ public class JpaKnowledgeAdminService implements KnowledgeAdminService {
         KbDocumentFileEntity file = documentFileRepo.findTop1ByDocumentIdOrderByIdDesc(documentId)
                 .orElseThrow(() -> new IllegalArgumentException("document file not found: " + documentId));
 
-        String text = tryReadText(file.getFileName(), file.getContentType(), loadFileContent(file));
+        byte[] content = loadFileContent(file);
+        boolean usePdfStructuredBlocks = shouldUsePdfStructuredBlocks(chunkingMode, file.getFileName(), file.getContentType());
+        List<String> structuredBlocks = usePdfStructuredBlocks
+                ? extractStructuredBlocks(file.getFileName(), file.getContentType(), content)
+                : List.of();
+        String text = resolveChunkingText(file.getFileName(), file.getContentType(), content, structuredBlocks, usePdfStructuredBlocks);
         if (text == null || text.isBlank()) {
             // Keep db clean: do not create empty chunks for unsupported files.
             chunkRepo.deleteByDocumentId(documentId);
@@ -1128,10 +1251,10 @@ public class JpaKnowledgeAdminService implements KnowledgeAdminService {
             return;
         }
 
-        List<FrontIndexChunk> chunks = buildFrontIndexSourceChunks(ruleType, config, List.of(text));
+        List<FrontIndexChunk> chunks = buildChunkSourceChunks(chunkingMode, config, text, structuredBlocks);
         chunkRepo.deleteByDocumentId(documentId);
-        log.info("[知识库管理] 开始持久化文档分片 documentId={} directoryId={} ruleType={} generatedChunks={} textLength={}",
-                documentId, directoryId, ruleType, chunks.size(), text.length());
+        log.info("[知识库管理] 开始持久化文档分片 documentId={} directoryId={} chunkingMode={} generatedChunks={} textLength={}",
+                documentId, directoryId, chunkingMode, chunks.size(), text.length());
 
         Instant now = Instant.now();
         Map<String, String> parentRefToId = new java.util.HashMap<>();
@@ -1147,7 +1270,7 @@ public class JpaKnowledgeAdminService implements KnowledgeAdminService {
             c.setDirectoryId(directoryId);
             c.setChunkText(chunkText);
             c.setPageNo(null);
-            c.setChunkRuleType(ruleType == null ? null : ruleType.name());
+            c.setChunkRuleType(chunkingMode == null ? null : chunkingMode.name());
             c.setChunkRole(chunk.chunkRole());
             c.setChunkOrder(chunk.orderNo());
             if ("parent".equalsIgnoreCase(chunk.chunkRole()) && chunk.parentRef() != null && !chunk.parentRef().isBlank()) {
@@ -1161,18 +1284,227 @@ public class JpaKnowledgeAdminService implements KnowledgeAdminService {
             c.setDeleted(false);
             chunkRepo.save(c);
         }
-        log.info("[知识库管理] 文档分片已持久化 documentId={} directoryId={} savedChunks={} ruleType={}",
-                documentId, directoryId, chunkRepo.countByDocumentIdAndDeletedFalse(documentId), ruleType);
+        log.info("[知识库管理] 文档分片已持久化 documentId={} directoryId={} savedChunks={} chunkingMode={}",
+                documentId, directoryId, chunkRepo.countByDocumentIdAndDeletedFalse(documentId), chunkingMode);
     }
 
-    private static List<FrontIndexChunk> buildFrontIndexSourceChunks(ChunkRuleType ruleType, Map<String, Integer> config, List<String> segments) {
-        FrontIndexRuleType actualType = ruleType == null ? FrontIndexRuleType.SUMMARY : FrontIndexRuleType.valueOf(ruleType.name());
-        return FrontIndexChunkBuilders.buildSourceChunks(actualType, segments, config == null ? Map.of() : config);
+    private static List<FrontIndexChunk> buildChunkSourceChunks(ChunkingMode chunkingMode, Map<String, Object> config, String text) {
+        return buildChunkSourceChunks(chunkingMode, config, text, List.of());
     }
 
-    private static List<FrontIndexChunk> buildFrontIndexPreviewChunks(ChunkRuleType ruleType, Map<String, Integer> config, List<String> segments) {
-        FrontIndexRuleType actualType = ruleType == null ? FrontIndexRuleType.SUMMARY : FrontIndexRuleType.valueOf(ruleType.name());
-        return FrontIndexChunkBuilders.buildPreviewChunks(actualType, segments, config == null ? Map.of() : config);
+    private static List<FrontIndexChunk> buildChunkSourceChunks(ChunkingMode chunkingMode, Map<String, Object> config, String text, List<String> structuredBlocks) {
+        String normalized = text == null ? "" : text.replace("\r\n", "\n").trim();
+        if (normalized.isBlank()) {
+            return List.of();
+        }
+        ChunkingMode actualMode = chunkingMode == null ? ChunkingMode.SIZE : chunkingMode;
+        return switch (actualMode) {
+            case SENTENCE -> buildSentenceSourceChunks(normalized, config);
+            case RECURSIVE -> buildRecursiveSourceChunks(normalized, config);
+            case DOCUMENT_STRUCTURE -> hasStructuredBlocks(structuredBlocks)
+                    ? buildStructureSourceChunks(structuredBlocks, normalized, config)
+                    : buildStructureSourceChunks(normalized, config);
+            case DELIMITER -> buildDelimiterSourceChunks(normalized, config);
+            case PARENT_CHILD -> hasStructuredBlocks(structuredBlocks)
+                    ? buildParentChildSourceChunks(structuredBlocks, normalized, config)
+                    : buildParentChildSourceChunks(normalized, config);
+            case SIZE -> buildFixedSizeSourceChunks(normalized, config);
+        };
+    }
+
+    private static List<PreviewBlockDto> buildChunkPreviewBlocks(ChunkingMode chunkingMode, Map<String, Object> config, String text) {
+        return buildChunkPreviewBlocks(chunkingMode, config, text, List.of());
+    }
+
+    private static List<PreviewBlockDto> buildChunkPreviewBlocks(ChunkingMode chunkingMode, Map<String, Object> config, String text, List<String> structuredBlocks) {
+        String normalized = text == null ? "" : text.replace("\r\n", "\n").trim();
+        if (normalized.isBlank()) {
+            return List.of(new PreviewBlockDto("分片 1", "文档内容为空，无法生成分片预览。"));
+        }
+        ChunkingMode actualMode = chunkingMode == null ? ChunkingMode.SIZE : chunkingMode;
+        return switch (actualMode) {
+            case SENTENCE -> buildSentencePreviewBlocks(normalized, config);
+            case RECURSIVE -> buildRecursivePreviewBlocks(normalized, config);
+            case DOCUMENT_STRUCTURE -> hasStructuredBlocks(structuredBlocks)
+                    ? buildStructurePreviewBlocks(structuredBlocks, normalized, config)
+                    : buildStructurePreviewBlocks(normalized, config);
+            case DELIMITER -> buildDelimiterPreviewBlocks(normalized, config);
+            case PARENT_CHILD -> hasStructuredBlocks(structuredBlocks)
+                    ? buildParentChildPreviewBlocks(structuredBlocks, normalized, config)
+                    : buildParentChildPreviewBlocks(normalized, config);
+            case SIZE -> buildFixedSizePreviewBlocks(normalized, config, "定长分片 ");
+        };
+    }
+
+    private static List<FrontIndexChunk> buildSentenceSourceChunks(String text, Map<String, Object> config) {
+        int targetSize = positiveOrDefault(asInt(config.get("sourceChunkSize")), 1200);
+        int minLength = positiveOrDefault(asInt(config.get("minChunkLength")), 120);
+        List<String> sentences = splitSentences(text);
+        if (sentences.isEmpty()) {
+            return buildFixedSizeSourceChunks(text, config);
+        }
+        return toSourceChunks(extractSentenceBlocks(sentences, targetSize, minLength), null);
+    }
+
+    private static List<FrontIndexChunk> buildFixedSizeSourceChunks(String text, Map<String, Object> config) {
+        int chunkSize = positiveOrDefault(asInt(config.get("sourceChunkSize")), 1200);
+        int chunkOverlap = nonNegativeOrDefault(asInt(config.get("sourceChunkOverlap")), 160);
+        int minLength = positiveOrDefault(asInt(config.get("minChunkLength")), 120);
+        List<String> blocks = new ArrayList<>();
+        appendSlicedBlocks(blocks, text, chunkSize, chunkOverlap, minLength);
+        return toSourceChunks(blocks, null);
+    }
+
+    private static List<FrontIndexChunk> buildRecursiveSourceChunks(String text, Map<String, Object> config) {
+        int targetSize = positiveOrDefault(asInt(config.get("sourceChunkSize")), 1200);
+        int overlap = nonNegativeOrDefault(asInt(config.get("sourceChunkOverlap")), 160);
+        int minLength = positiveOrDefault(asInt(config.get("minChunkLength")), 120);
+        List<String> paragraphs = splitParagraphs(text);
+        if (paragraphs.isEmpty()) {
+            return buildFixedSizeSourceChunks(text, config);
+        }
+        List<String> blocks = new ArrayList<>();
+        StringBuilder current = new StringBuilder();
+        for (String paragraph : paragraphs) {
+            if (paragraph.length() > targetSize) {
+                flushRecursiveBuffer(blocks, current, targetSize, overlap, minLength);
+                List<String> sentences = splitSentences(paragraph);
+                if (sentences.size() > 1) {
+                    blocks.addAll(extractSentenceBlocks(sentences, targetSize, minLength));
+                } else {
+                    appendSlicedBlocks(blocks, paragraph, targetSize, overlap, minLength);
+                }
+                continue;
+            }
+            int extra = current.length() == 0 ? paragraph.length() : paragraph.length() + 2;
+            if (current.length() > 0 && current.length() + extra > targetSize) {
+                flushRecursiveBuffer(blocks, current, targetSize, overlap, minLength);
+            }
+            if (current.length() > 0) {
+                current.append("\n\n");
+            }
+            current.append(paragraph);
+        }
+        flushRecursiveBuffer(blocks, current, targetSize, overlap, minLength);
+        return toSourceChunks(blocks, null);
+    }
+
+    private static List<FrontIndexChunk> buildStructureSourceChunks(String text, Map<String, Object> config) {
+        int targetSize = positiveOrDefault(asInt(config.get("sourceChunkSize")), 1600);
+        int overlap = nonNegativeOrDefault(asInt(config.get("sourceChunkOverlap")), 120);
+        int minLength = positiveOrDefault(asInt(config.get("minChunkLength")), 120);
+        List<String> sections = splitStructureSections(text);
+        if (sections.size() < 2) {
+            return buildRecursiveSourceChunks(text, config);
+        }
+        List<String> blocks = new ArrayList<>();
+        for (String section : sections) {
+            if (section.length() > targetSize) {
+                appendSlicedBlocks(blocks, section, targetSize, overlap, minLength);
+            } else if (section.length() >= minLength || blocks.isEmpty()) {
+                blocks.add(section.trim());
+            }
+        }
+        return toSourceChunks(blocks, null);
+    }
+
+    private static List<FrontIndexChunk> buildStructureSourceChunks(List<String> structuredBlocks, String fallbackText, Map<String, Object> config) {
+        int targetSize = positiveOrDefault(asInt(config.get("sourceChunkSize")), 1600);
+        int overlap = nonNegativeOrDefault(asInt(config.get("sourceChunkOverlap")), 120);
+        int minLength = positiveOrDefault(asInt(config.get("minChunkLength")), 120);
+        List<String> sections = normalizeStructuredSections(structuredBlocks);
+        if (sections.size() < 2) {
+            return buildStructureSourceChunks(fallbackText, config);
+        }
+        List<String> blocks = new ArrayList<>();
+        for (String section : sections) {
+            if (section.length() > targetSize) {
+                appendSlicedBlocks(blocks, section, targetSize, overlap, minLength);
+            } else if (section.length() >= minLength || blocks.isEmpty()) {
+                blocks.add(section.trim());
+            }
+        }
+        return toSourceChunks(blocks, null);
+    }
+
+    private static List<FrontIndexChunk> buildDelimiterSourceChunks(String text, Map<String, Object> config) {
+        String delimiter = decodeDelimiter(asText(config.get("delimiter"), "\\n"));
+        int minLength = positiveOrDefault(asInt(config.get("minChunkLength")), 1);
+        if (delimiter == null || delimiter.isEmpty()) {
+            delimiter = "\n";
+        }
+        String[] rawParts = text.split(java.util.regex.Pattern.quote(delimiter));
+        List<String> blocks = new ArrayList<>();
+        for (String rawPart : rawParts) {
+            String block = rawPart == null ? "" : rawPart.trim();
+            if (!block.isBlank() && (block.length() >= minLength || blocks.isEmpty())) {
+                blocks.add(block);
+            }
+        }
+        if (blocks.isEmpty()) {
+            return buildSentenceSourceChunks(text, config);
+        }
+        return toSourceChunks(blocks, null);
+    }
+
+    private static List<FrontIndexChunk> buildParentChildSourceChunks(String text, Map<String, Object> config) {
+        int parentSize = positiveOrDefault(asInt(config.get("parentChunkSize")), 1600);
+        int parentOverlap = nonNegativeOrDefault(asInt(config.get("parentOverlap")), 180);
+        int childSize = positiveOrDefault(asInt(config.get("childChunkSize")), 480);
+        int childOverlap = nonNegativeOrDefault(asInt(config.get("childOverlap")), 60);
+        int minLength = 120;
+
+        List<String> parents = buildParentChildParentBlocks(text, parentSize, parentOverlap, minLength);
+
+        List<FrontIndexChunk> chunks = new ArrayList<>();
+        int orderNo = 1;
+        int parentIndex = 1;
+        for (String parent : parents) {
+            String parentRef = "parent-" + parentIndex++;
+            chunks.add(new FrontIndexChunk(parent, "parent", parentRef, orderNo++));
+            List<String> children = new ArrayList<>();
+            appendSlicedBlocks(children, parent, childSize, childOverlap, Math.min(minLength, childSize));
+            for (String child : children) {
+                chunks.add(new FrontIndexChunk(child, "child", parentRef, orderNo++));
+            }
+        }
+        return chunks;
+    }
+
+    private static List<FrontIndexChunk> buildParentChildSourceChunks(List<String> structuredBlocks, String fallbackText, Map<String, Object> config) {
+        int parentSize = positiveOrDefault(asInt(config.get("parentChunkSize")), 1600);
+        int parentOverlap = nonNegativeOrDefault(asInt(config.get("parentOverlap")), 180);
+        int childSize = positiveOrDefault(asInt(config.get("childChunkSize")), 480);
+        int childOverlap = nonNegativeOrDefault(asInt(config.get("childOverlap")), 60);
+        int minLength = 120;
+
+        List<String> parents = buildParentChildParentBlocks(structuredBlocks, fallbackText, parentSize, parentOverlap, minLength);
+
+        List<FrontIndexChunk> chunks = new ArrayList<>();
+        int orderNo = 1;
+        int parentIndex = 1;
+        for (String parent : parents) {
+            String parentRef = "parent-" + parentIndex++;
+            chunks.add(new FrontIndexChunk(parent, "parent", parentRef, orderNo++));
+            List<String> children = new ArrayList<>();
+            appendSlicedBlocks(children, parent, childSize, childOverlap, Math.min(minLength, childSize));
+            for (String child : children) {
+                chunks.add(new FrontIndexChunk(child, "child", parentRef, orderNo++));
+            }
+        }
+        return chunks;
+    }
+
+    private static List<FrontIndexChunk> toSourceChunks(List<String> blocks, String role) {
+        List<FrontIndexChunk> chunks = new ArrayList<>();
+        int orderNo = 1;
+        for (String block : blocks) {
+            if (block == null || block.isBlank()) {
+                continue;
+            }
+            chunks.add(new FrontIndexChunk(block.trim(), role, null, orderNo++));
+        }
+        return chunks;
     }
 
     private static String previewTitle(String ruleType, String role, int orderNo) {
@@ -1194,6 +1526,535 @@ public class JpaKnowledgeAdminService implements KnowledgeAdminService {
         return "源块 " + orderNo;
     }
 
+    private static List<PreviewBlockDto> buildSentencePreviewBlocks(String text, Map<String, Object> config) {
+        int targetSize = positiveOrDefault(asInt(config.get("sourceChunkSize")), 1200);
+        int minLength = positiveOrDefault(asInt(config.get("minChunkLength")), 120);
+        List<String> sentences = splitSentences(text);
+        if (sentences.isEmpty()) {
+            return buildFixedSizePreviewBlocks(text, config, "句子分片 ");
+        }
+
+        List<String> blocks = new ArrayList<>();
+        StringBuilder current = new StringBuilder();
+        for (String sentence : sentences) {
+            if (sentence.length() >= targetSize) {
+                flushPreviewBuffer(blocks, current, minLength);
+                appendSlicedBlocks(blocks, sentence, targetSize, 0, minLength);
+                continue;
+            }
+            if (current.length() > 0 && current.length() + 1 + sentence.length() > targetSize) {
+                flushPreviewBuffer(blocks, current, minLength);
+            }
+            if (current.length() > 0) {
+                current.append('\n');
+            }
+            current.append(sentence);
+        }
+        flushPreviewBuffer(blocks, current, minLength);
+        return toPreviewBlocks(blocks, "句子分片 ");
+    }
+
+    private static List<PreviewBlockDto> buildFixedSizePreviewBlocks(String text, Map<String, Object> config, String titlePrefix) {
+        int chunkSize = positiveOrDefault(asInt(config.get("sourceChunkSize")), 1200);
+        int chunkOverlap = nonNegativeOrDefault(asInt(config.get("sourceChunkOverlap")), 160);
+        int minLength = positiveOrDefault(asInt(config.get("minChunkLength")), 120);
+        List<String> blocks = new ArrayList<>();
+        appendSlicedBlocks(blocks, text, chunkSize, chunkOverlap, minLength);
+        return toPreviewBlocks(blocks, titlePrefix);
+    }
+
+    private static List<PreviewBlockDto> buildRecursivePreviewBlocks(String text, Map<String, Object> config) {
+        int targetSize = positiveOrDefault(asInt(config.get("sourceChunkSize")), 1200);
+        int overlap = nonNegativeOrDefault(asInt(config.get("sourceChunkOverlap")), 160);
+        int minLength = positiveOrDefault(asInt(config.get("minChunkLength")), 120);
+        List<String> paragraphs = splitParagraphs(text);
+        if (paragraphs.isEmpty()) {
+            return buildFixedSizePreviewBlocks(text, config, "递归分片 ");
+        }
+
+        List<String> blocks = new ArrayList<>();
+        StringBuilder current = new StringBuilder();
+        for (String paragraph : paragraphs) {
+            if (paragraph.length() > targetSize) {
+                flushRecursiveBuffer(blocks, current, targetSize, overlap, minLength);
+                List<String> sentences = splitSentences(paragraph);
+                if (sentences.size() > 1) {
+                    blocks.addAll(extractSentenceBlocks(sentences, targetSize, minLength));
+                } else {
+                    appendSlicedBlocks(blocks, paragraph, targetSize, overlap, minLength);
+                }
+                continue;
+            }
+            int extra = current.length() == 0 ? paragraph.length() : paragraph.length() + 2;
+            if (current.length() > 0 && current.length() + extra > targetSize) {
+                flushRecursiveBuffer(blocks, current, targetSize, overlap, minLength);
+            }
+            if (current.length() > 0) {
+                current.append("\n\n");
+            }
+            current.append(paragraph);
+        }
+        flushRecursiveBuffer(blocks, current, targetSize, overlap, minLength);
+        return toPreviewBlocks(blocks, "递归分片 ");
+    }
+
+    private static List<PreviewBlockDto> buildStructurePreviewBlocks(String text, Map<String, Object> config) {
+        int targetSize = positiveOrDefault(asInt(config.get("sourceChunkSize")), 1600);
+        int overlap = nonNegativeOrDefault(asInt(config.get("sourceChunkOverlap")), 120);
+        int minLength = positiveOrDefault(asInt(config.get("minChunkLength")), 120);
+        List<String> sections = splitStructureSections(text);
+        if (sections.size() < 2) {
+            return buildRecursivePreviewBlocks(text, config);
+        }
+
+        List<String> blocks = new ArrayList<>();
+        for (String section : sections) {
+            if (section.length() > targetSize) {
+                appendSlicedBlocks(blocks, section, targetSize, overlap, minLength);
+            } else if (section.length() >= minLength || blocks.isEmpty()) {
+                blocks.add(section.trim());
+            }
+        }
+        return toPreviewBlocks(blocks, "结构分片 ");
+    }
+
+    private static List<PreviewBlockDto> buildStructurePreviewBlocks(List<String> structuredBlocks, String fallbackText, Map<String, Object> config) {
+        int targetSize = positiveOrDefault(asInt(config.get("sourceChunkSize")), 1600);
+        int overlap = nonNegativeOrDefault(asInt(config.get("sourceChunkOverlap")), 120);
+        int minLength = positiveOrDefault(asInt(config.get("minChunkLength")), 120);
+        List<String> sections = normalizeStructuredSections(structuredBlocks);
+        if (sections.size() < 2) {
+            return buildStructurePreviewBlocks(fallbackText, config);
+        }
+        List<String> blocks = new ArrayList<>();
+        for (String section : sections) {
+            if (section.length() > targetSize) {
+                appendSlicedBlocks(blocks, section, targetSize, overlap, minLength);
+            } else if (section.length() >= minLength || blocks.isEmpty()) {
+                blocks.add(section.trim());
+            }
+        }
+        return toPreviewBlocks(blocks, "结构分片 ");
+    }
+
+    private static List<PreviewBlockDto> buildDelimiterPreviewBlocks(String text, Map<String, Object> config) {
+        String delimiter = decodeDelimiter(asText(config.get("delimiter"), "\\n"));
+        int minLength = positiveOrDefault(asInt(config.get("minChunkLength")), 1);
+        if (delimiter == null || delimiter.isEmpty()) {
+            delimiter = "\n";
+        }
+        String[] rawParts = text.split(java.util.regex.Pattern.quote(delimiter));
+        List<String> blocks = new ArrayList<>();
+        for (String rawPart : rawParts) {
+            String block = rawPart == null ? "" : rawPart.trim();
+            if (!block.isBlank() && (block.length() >= minLength || blocks.isEmpty())) {
+                blocks.add(block);
+            }
+        }
+        if (blocks.isEmpty()) {
+            return buildSentencePreviewBlocks(text, config);
+        }
+        return toPreviewBlocks(blocks, "分隔符分片 ");
+    }
+
+    private static List<PreviewBlockDto> buildParentChildPreviewBlocks(String text, Map<String, Object> config) {
+        int parentSize = positiveOrDefault(asInt(config.get("parentChunkSize")), 1600);
+        int parentOverlap = nonNegativeOrDefault(asInt(config.get("parentOverlap")), 180);
+        int childSize = positiveOrDefault(asInt(config.get("childChunkSize")), 480);
+        int childOverlap = nonNegativeOrDefault(asInt(config.get("childOverlap")), 60);
+        int minLength = 120;
+
+        List<String> parents = buildParentChildParentBlocks(text, parentSize, parentOverlap, minLength);
+
+        List<PreviewBlockDto> previews = new ArrayList<>();
+        int parentNo = 1;
+        int childNo = 1;
+        for (String parent : parents) {
+            String parentRef = "parent-" + parentNo;
+            previews.add(new PreviewBlockDto("父片 " + parentNo++, parent, "parent", parentRef));
+            List<String> children = new ArrayList<>();
+            appendSlicedBlocks(children, parent, childSize, childOverlap, Math.min(minLength, childSize));
+            for (String child : children) {
+                previews.add(new PreviewBlockDto("子片 " + childNo++, child, "child", parentRef));
+            }
+        }
+        return previews;
+    }
+
+    private static List<PreviewBlockDto> buildParentChildPreviewBlocks(List<String> structuredBlocks, String fallbackText, Map<String, Object> config) {
+        int parentSize = positiveOrDefault(asInt(config.get("parentChunkSize")), 1600);
+        int parentOverlap = nonNegativeOrDefault(asInt(config.get("parentOverlap")), 180);
+        int childSize = positiveOrDefault(asInt(config.get("childChunkSize")), 480);
+        int childOverlap = nonNegativeOrDefault(asInt(config.get("childOverlap")), 60);
+        int minLength = 120;
+
+        List<String> parents = buildParentChildParentBlocks(structuredBlocks, fallbackText, parentSize, parentOverlap, minLength);
+
+        List<PreviewBlockDto> previews = new ArrayList<>();
+        int parentNo = 1;
+        int childNo = 1;
+        for (String parent : parents) {
+            String parentRef = "parent-" + parentNo;
+            previews.add(new PreviewBlockDto("父片 " + parentNo++, parent, "parent", parentRef));
+            List<String> children = new ArrayList<>();
+            appendSlicedBlocks(children, parent, childSize, childOverlap, Math.min(minLength, childSize));
+            for (String child : children) {
+                previews.add(new PreviewBlockDto("子片 " + childNo++, child, "child", parentRef));
+            }
+        }
+        return previews;
+    }
+
+    private static List<String> buildParentChildParentBlocks(String text, int parentSize, int parentOverlap, int minLength) {
+        List<String> sections = splitStructureSections(text);
+        List<String> parents = new ArrayList<>();
+        if (sections.size() < 2) {
+            appendSlicedBlocks(parents, text, parentSize, parentOverlap, minLength);
+            return parents;
+        }
+        for (String section : sections) {
+            if (section == null || section.isBlank()) {
+                continue;
+            }
+            String normalized = section.trim();
+            if (normalized.length() > parentSize) {
+                appendSlicedBlocks(parents, normalized, parentSize, parentOverlap, minLength);
+                continue;
+            }
+            parents.add(normalized);
+        }
+        if (parents.isEmpty()) {
+            appendSlicedBlocks(parents, text, parentSize, parentOverlap, minLength);
+        }
+        return parents;
+    }
+
+    private static List<String> buildParentChildParentBlocks(List<String> structuredBlocks, String fallbackText, int parentSize, int parentOverlap, int minLength) {
+        List<String> sections = normalizeStructuredSections(structuredBlocks);
+        if (sections.size() < 2) {
+            return buildParentChildParentBlocks(fallbackText, parentSize, parentOverlap, minLength);
+        }
+        List<String> parents = new ArrayList<>();
+        for (String section : sections) {
+            if (section == null || section.isBlank()) {
+                continue;
+            }
+            String normalized = section.trim();
+            if (normalized.length() > parentSize) {
+                appendSlicedBlocks(parents, normalized, parentSize, parentOverlap, minLength);
+                continue;
+            }
+            parents.add(normalized);
+        }
+        if (parents.isEmpty()) {
+            appendSlicedBlocks(parents, fallbackText, parentSize, parentOverlap, minLength);
+        }
+        return parents;
+    }
+
+    private static List<PreviewBlockDto> toPreviewBlocks(List<String> blocks, String titlePrefix) {
+        List<PreviewBlockDto> previews = new ArrayList<>();
+        int orderNo = 1;
+        for (String block : blocks) {
+            if (block == null || block.isBlank()) {
+                continue;
+            }
+            previews.add(new PreviewBlockDto(titlePrefix + orderNo++, block.trim()));
+        }
+        return previews;
+    }
+
+    private static void appendSlicedBlocks(List<String> target, String text, int chunkSize, int overlap, int minLength) {
+        if (text == null || text.isBlank()) {
+            return;
+        }
+        int actualChunkSize = Math.max(200, chunkSize);
+        int actualOverlap = Math.max(0, Math.min(overlap, actualChunkSize - 1));
+        int step = Math.max(1, actualChunkSize - actualOverlap);
+        int index = 0;
+        while (index < text.length()) {
+            int end = Math.min(text.length(), index + actualChunkSize);
+            String block = text.substring(index, end).trim();
+            if (!block.isBlank() && (block.length() >= minLength || end >= text.length() || target.isEmpty())) {
+                target.add(block);
+            }
+            if (end >= text.length()) {
+                break;
+            }
+            index += step;
+        }
+    }
+
+    private static void flushPreviewBuffer(List<String> blocks, StringBuilder current, int minLength) {
+        if (current.length() == 0) {
+            return;
+        }
+        String block = current.toString().trim();
+        if (!block.isBlank() && (block.length() >= minLength || blocks.isEmpty())) {
+            blocks.add(block);
+        }
+        current.setLength(0);
+    }
+
+    private static void flushRecursiveBuffer(List<String> blocks, StringBuilder current, int targetSize, int overlap, int minLength) {
+        if (current.length() == 0) {
+            return;
+        }
+        String block = current.toString().trim();
+        current.setLength(0);
+        if (block.isBlank()) {
+            return;
+        }
+        if (block.length() > targetSize) {
+            appendSlicedBlocks(blocks, block, targetSize, overlap, minLength);
+        } else if (block.length() >= minLength || blocks.isEmpty()) {
+            blocks.add(block);
+        }
+    }
+
+    private static List<String> extractSentenceBlocks(List<String> sentences, int targetSize, int minLength) {
+        List<String> blocks = new ArrayList<>();
+        StringBuilder current = new StringBuilder();
+        for (String sentence : sentences) {
+            if (sentence.length() >= targetSize) {
+                flushPreviewBuffer(blocks, current, minLength);
+                appendSlicedBlocks(blocks, sentence, targetSize, 0, minLength);
+                continue;
+            }
+            if (current.length() > 0 && current.length() + 1 + sentence.length() > targetSize) {
+                flushPreviewBuffer(blocks, current, minLength);
+            }
+            if (current.length() > 0) {
+                current.append('\n');
+            }
+            current.append(sentence);
+        }
+        flushPreviewBuffer(blocks, current, minLength);
+        return blocks;
+    }
+
+    private static List<String> splitParagraphs(String text) {
+        List<String> paragraphs = new ArrayList<>();
+        String[] rawParagraphs = text.split("\n\\s*\n");
+        for (String raw : rawParagraphs) {
+            String paragraph = raw == null ? "" : raw.trim();
+            if (!paragraph.isBlank()) {
+                paragraphs.add(paragraph);
+            }
+        }
+        if (!paragraphs.isEmpty()) {
+            return paragraphs;
+        }
+        String[] rawLines = text.split("\n+");
+        for (String raw : rawLines) {
+            String line = raw == null ? "" : raw.trim();
+            if (!line.isBlank()) {
+                paragraphs.add(line);
+            }
+        }
+        return paragraphs;
+    }
+
+    private static List<String> splitSentences(String text) {
+        List<String> sentences = new ArrayList<>();
+        if (text == null || text.isBlank()) {
+            return sentences;
+        }
+        BreakIterator iterator = BreakIterator.getSentenceInstance(Locale.SIMPLIFIED_CHINESE);
+        iterator.setText(text);
+        int start = iterator.first();
+        for (int end = iterator.next(); end != BreakIterator.DONE; start = end, end = iterator.next()) {
+            String candidate = normalizeSentenceCandidate(text.substring(start, end));
+            if (candidate.isBlank()) {
+                continue;
+            }
+            if (!sentences.isEmpty() && shouldMergeSentence(sentences.get(sentences.size() - 1), candidate)) {
+                int lastIndex = sentences.size() - 1;
+                sentences.set(lastIndex, sentences.get(lastIndex) + "\n" + candidate);
+            } else {
+                sentences.add(candidate);
+            }
+        }
+        if (sentences.isEmpty()) {
+            String fallback = normalizeSentenceCandidate(text);
+            if (!fallback.isBlank()) {
+                sentences.add(fallback);
+            }
+        }
+        return sentences;
+    }
+
+    private static String normalizeSentenceCandidate(String raw) {
+        if (raw == null) {
+            return "";
+        }
+        return raw.replace("\r\n", "\n").trim();
+    }
+
+    private static boolean shouldMergeSentence(String previous, String current) {
+        if (current == null || current.isBlank()) {
+            return true;
+        }
+        String trimmed = current.trim();
+        if (trimmed.length() <= 8) {
+            return true;
+        }
+        return trimmed.matches("^[、，；：）)]?.*")
+                && !isStructureHeading(trimmed)
+                && !isTableRow(trimmed)
+                && previous != null
+                && previous.length() < 1000;
+    }
+
+    private static List<String> splitStructureSections(String text) {
+        List<String> sections = new ArrayList<>();
+        String[] lines = text.split("\n");
+        StringBuilder current = new StringBuilder();
+        boolean inTableBlock = false;
+        boolean pendingBlankLine = false;
+        for (String line : lines) {
+            String trimmed = line == null ? "" : line.trim();
+            if (trimmed.isBlank()) {
+                if (inTableBlock && current.length() > 0) {
+                    sections.add(current.toString().trim());
+                    current.setLength(0);
+                    inTableBlock = false;
+                } else if (current.length() > 0) {
+                    pendingBlankLine = true;
+                }
+                continue;
+            }
+
+            boolean tableRow = isTableRow(trimmed);
+            if (tableRow) {
+                if (!inTableBlock && current.length() > 0) {
+                    sections.add(current.toString().trim());
+                    current.setLength(0);
+                }
+                if (current.length() > 0) {
+                    current.append('\n');
+                }
+                current.append(trimmed);
+                inTableBlock = true;
+                pendingBlankLine = false;
+                continue;
+            }
+
+            if (inTableBlock && current.length() > 0) {
+                sections.add(current.toString().trim());
+                current.setLength(0);
+                inTableBlock = false;
+            }
+
+            if (isStructureHeading(trimmed) && current.length() > 0) {
+                sections.add(current.toString().trim());
+                current.setLength(0);
+            }
+            if (current.length() > 0) {
+                current.append(pendingBlankLine ? "\n\n" : "\n");
+            }
+            current.append(trimmed);
+            pendingBlankLine = false;
+        }
+        if (current.length() > 0) {
+            sections.add(current.toString().trim());
+        }
+        return sections;
+    }
+
+    private static boolean isStructureHeading(String line) {
+        return line.startsWith("#")
+                || line.matches("^目录\\s*$")
+                || line.matches("^第[一二三四五六七八九十百千0-9]+[章节条部分篇].*")
+                || line.matches("^第[一二三四五六七八九十百千0-9]+款.*")
+                || line.matches("^[0-9]+(\\.[0-9]+){0,3}\\s+.*")
+                || line.matches("^[0-9]+\\.$")
+                || line.matches("^[0-9]+\\.\\s*.*")
+                || line.matches("^[0-9]+[、.)）].*")
+                || line.matches("^[①②③④⑤⑥⑦⑧⑨⑩].*")
+                || line.matches("^[一二三四五六七八九十]+[、.].*")
+                || line.matches("^[（(][一二三四五六七八九十0-9]+[)）].*")
+                || line.matches("^[A-Za-z][.、)]\\s*.*")
+                || line.matches("^[a-zA-Z]\\.[0-9]+\\s*.*")
+                || line.matches("^附件\\s*[一二三四五六七八九十百千0-9A-Za-z]*.*")
+                || line.matches("^附录\\s*[一二三四五六七八九十百千0-9A-Za-z]*.*")
+                || line.matches("^(表|图)\\s*[一二三四五六七八九十百千0-9]+.*")
+                || line.matches("^表格\\s*[一二三四五六七八九十百千0-9A-Za-z]*.*");
+    }
+
+    private static boolean isTableRow(String line) {
+        if (line == null || line.isBlank()) {
+            return false;
+        }
+        if (line.contains("|")) {
+            return true;
+        }
+        if (line.contains("\t")) {
+            return true;
+        }
+        return line.matches("^\\S+(\\s{2,}\\S+){2,}$");
+    }
+
+    private static int positiveOrDefault(Integer value, int defaultValue) {
+        return value != null && value > 0 ? value : defaultValue;
+    }
+
+    private static int nonNegativeOrDefault(Integer value, int defaultValue) {
+        return value != null && value >= 0 ? value : defaultValue;
+    }
+
+    private static Integer asInt(Object value) {
+        if (value instanceof Number number) {
+            return number.intValue();
+        }
+        if (value == null) {
+            return null;
+        }
+        try {
+            return Integer.parseInt(String.valueOf(value).trim());
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    private static String decodeDelimiter(String rawValue) {
+        String value = rawValue == null ? "" : rawValue;
+        return value
+                .replace("\\r\\n", "\r\n")
+                .replace("\\n", "\n")
+                .replace("\\r", "\r")
+                .replace("\\t", "\t");
+    }
+
+    private static boolean hasStructuredBlocks(List<String> structuredBlocks) {
+        return structuredBlocks != null && !structuredBlocks.isEmpty();
+    }
+
+    private static List<String> normalizeStructuredSections(List<String> structuredBlocks) {
+        List<String> sections = new ArrayList<>();
+        if (structuredBlocks == null) {
+            return sections;
+        }
+        for (String raw : structuredBlocks) {
+            String block = normalizeStructuredBlock(raw);
+            if (!block.isBlank()) {
+                sections.add(block);
+            }
+        }
+        return sections;
+    }
+
+    private static String resolveChunkingText(String fileName, String contentType, byte[] content, List<String> structuredBlocks, boolean usePdfStructuredBlocks) {
+        if (hasStructuredBlocks(structuredBlocks)) {
+            return joinStructuredBlocks(structuredBlocks);
+        }
+        return tryReadText(fileName, contentType, content, usePdfStructuredBlocks);
+    }
+
+    private static boolean shouldUsePdfStructuredBlocks(ChunkingMode chunkingMode, String fileName, String contentType) {
+        return chunkingMode == ChunkingMode.PARENT_CHILD && isPdfFile(fileName, contentType);
+    }
+
     private byte[] loadFileContent(KbDocumentFileEntity file) {
         return documentFileStorage.load(file);
     }
@@ -1209,6 +2070,11 @@ public class JpaKnowledgeAdminService implements KnowledgeAdminService {
             return List.of();
         }
 
+        List<String> structuredBlocks = extractStructuredBlocks(fileName, contentType, content);
+        if (structuredBlocks != null && !structuredBlocks.isEmpty()) {
+            return packSegmentBlocks(structuredBlocks);
+        }
+
         String extracted = extractTextForPreview(fileName, contentType, content, 400_000);
         if (extracted == null || extracted.isBlank()) {
             return List.of();
@@ -1219,9 +2085,6 @@ public class JpaKnowledgeAdminService implements KnowledgeAdminService {
             return List.of();
         }
 
-        // Segmenting rule: pack text into blocks of <= 10K characters (keep paragraph boundaries when possible).
-        final int maxChars = 10_000;
-
         List<String> paragraphs = new ArrayList<>();
         String[] parts = normalized.split("\n\\s*\n");
         for (String p : parts) {
@@ -1231,7 +2094,6 @@ public class JpaKnowledgeAdminService implements KnowledgeAdminService {
             }
         }
 
-        // If there are no clear paragraphs, fallback to line packing.
         if (paragraphs.size() < 2) {
             paragraphs.clear();
             String[] lines = normalized.split("\n+");
@@ -1242,6 +2104,15 @@ public class JpaKnowledgeAdminService implements KnowledgeAdminService {
                 }
             }
         }
+
+        return packSegmentBlocks(paragraphs);
+    }
+
+    private static List<String> packSegmentBlocks(List<String> paragraphs) {
+        if (paragraphs == null || paragraphs.isEmpty()) {
+            return List.of();
+        }
+        final int maxChars = 10_000;
 
         List<String> blocks = new ArrayList<>();
         StringBuilder buf = new StringBuilder();
@@ -1308,8 +2179,18 @@ public class JpaKnowledgeAdminService implements KnowledgeAdminService {
     }
 
     private static String tryReadText(String fileName, String contentType, byte[] content) {
+        return tryReadText(fileName, contentType, content, true);
+    }
+
+    private static String tryReadText(String fileName, String contentType, byte[] content, boolean usePdfStructuredBlocks) {
         if (content == null || content.length == 0) {
             return null;
+        }
+        List<String> structuredBlocks = shouldExtractStructuredBlocks(fileName, contentType, usePdfStructuredBlocks)
+                ? extractStructuredBlocks(fileName, contentType, content)
+                : List.of();
+        if (structuredBlocks != null && !structuredBlocks.isEmpty()) {
+            return joinStructuredBlocks(structuredBlocks);
         }
         // Prefer Tika-based extraction for real uploaded docs (pdf/doc/docx/txt/etc.)
         String extracted = extractTextForPreview(fileName, contentType, content, 400_000);
@@ -1323,6 +2204,13 @@ public class JpaKnowledgeAdminService implements KnowledgeAdminService {
         } catch (Exception ignored) {
             return null;
         }
+    }
+
+    private static boolean shouldExtractStructuredBlocks(String fileName, String contentType, boolean usePdfStructuredBlocks) {
+        if (!usePdfStructuredBlocks && isPdfFile(fileName, contentType)) {
+            return false;
+        }
+        return true;
     }
 
     private static String extractTextForPreview(String fileName, String contentType, byte[] content, int maxChars) {
@@ -1349,6 +2237,849 @@ public class JpaKnowledgeAdminService implements KnowledgeAdminService {
         if (out == null) return null;
         String normalized = out.replace("\u0000", "").replace("\r\n", "\n").trim();
         return normalized.isBlank() ? null : normalized;
+    }
+
+    private static List<String> extractStructuredBlocks(String fileName, String contentType, byte[] content) {
+        if (content == null || content.length == 0) {
+            return List.of();
+        }
+        String lowerName = fileName == null ? "" : fileName.toLowerCase(Locale.ROOT);
+        String lowerType = contentType == null ? "" : contentType.toLowerCase(Locale.ROOT);
+        try {
+            if (lowerName.endsWith(".pdf")
+                    || lowerType.contains("application/pdf")) {
+                return extractPdfBlocks(content);
+            }
+            if (lowerName.endsWith(".docx")
+                    || lowerType.contains("application/vnd.openxmlformats-officedocument.wordprocessingml.document")) {
+                return extractDocxBlocks(content);
+            }
+            if (lowerName.endsWith(".doc")
+                    || lowerType.contains("application/msword")) {
+                return extractDocBlocks(content);
+            }
+        } catch (Exception ex) {
+            log.warn("[知识库管理] Word 结构化解析失败 fileName={} contentType={} error={}",
+                    fileName, contentType, ex.getMessage());
+        }
+        return List.of();
+    }
+
+    private static boolean isPdfFile(String fileName, String contentType) {
+        String lowerName = fileName == null ? "" : fileName.toLowerCase(Locale.ROOT);
+        String lowerType = contentType == null ? "" : contentType.toLowerCase(Locale.ROOT);
+        return lowerName.endsWith(".pdf") || lowerType.contains("application/pdf");
+    }
+
+    private static String joinStructuredBlocks(List<String> structuredBlocks) {
+        if (structuredBlocks == null || structuredBlocks.isEmpty()) {
+            return "";
+        }
+        StringBuilder joined = new StringBuilder();
+        for (String rawBlock : structuredBlocks) {
+            String block = normalizeStructuredBlock(rawBlock);
+            if (block.isBlank()) {
+                continue;
+            }
+            if (joined.length() > 0) {
+                joined.append("\n\n");
+            }
+            joined.append(block);
+        }
+        return joined.toString().trim();
+    }
+
+    private static List<String> extractPdfBlocks(byte[] content) throws Exception {
+        List<String> mineruBlocks = extractPdfBlocksWithMineru(content);
+        if (!mineruBlocks.isEmpty()) {
+            return mineruBlocks;
+        }
+        try (PDDocument document = PDDocument.load(content)) {
+            LayoutAwarePdfStripper stripper = new LayoutAwarePdfStripper();
+            stripper.getText(document);
+            List<String> blocks = buildPdfSemanticBlocks(stripper.lines());
+            if (!blocks.isEmpty()) {
+                return cleanupPdfBlocks(blocks);
+            }
+
+            String extracted = cleanDocText(stripper.getRawText());
+            if (extracted.isBlank()) {
+                return List.of();
+            }
+            List<String> fallbackBlocks = splitParagraphs(extracted);
+            return cleanupPdfBlocks(buildSemanticBlocks(fallbackBlocks));
+        }
+    }
+
+    private static List<String> extractPdfBlocksWithMineru(byte[] content) {
+        String executable = resolveMineruExecutable();
+        if (executable == null || executable.isBlank()) {
+            return List.of();
+        }
+        Path tempPdf = null;
+        try {
+            tempPdf = Files.createTempFile("kb-mineru-", ".pdf");
+            Files.write(tempPdf, content);
+
+            ProcessBuilder processBuilder = new ProcessBuilder(executable, "flash-extract", tempPdf.toAbsolutePath().toString());
+            processBuilder.redirectErrorStream(true);
+            Process process = processBuilder.start();
+            String output;
+            try (var reader = process.inputReader(StandardCharsets.UTF_8)) {
+                output = reader.lines().reduce("", (left, right) -> left.isEmpty() ? right : left + "\n" + right);
+            }
+            boolean finished = process.waitFor(MINERU_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+            if (!finished) {
+                process.destroyForcibly();
+                log.warn("[知识库管理] MinerU PDF 结构化超时 timeoutSeconds={}", MINERU_TIMEOUT_SECONDS);
+                return List.of();
+            }
+            if (process.exitValue() != 0) {
+                log.warn("[知识库管理] MinerU PDF 结构化失败 exitCode={} output={}", process.exitValue(), trim(output, 500));
+                return List.of();
+            }
+            return parseMineruMarkdownToBlocks(output);
+        } catch (Exception ex) {
+            log.warn("[知识库管理] MinerU PDF 结构化异常 error={}", ex.getMessage());
+            return List.of();
+        } finally {
+            if (tempPdf != null) {
+                try {
+                    Files.deleteIfExists(tempPdf);
+                } catch (IOException ignored) {
+                }
+            }
+        }
+    }
+
+    private static String resolveMineruExecutable() {
+        String configured = System.getenv(MINERU_EXECUTABLE_ENV);
+        if (configured != null && !configured.isBlank() && Files.exists(Path.of(configured))) {
+            return configured;
+        }
+        if (Files.exists(Path.of(DEFAULT_MINERU_EXECUTABLE))) {
+            return DEFAULT_MINERU_EXECUTABLE;
+        }
+        return null;
+    }
+
+    private static List<String> parseMineruMarkdownToBlocks(String markdown) {
+        if (markdown == null || markdown.isBlank()) {
+            return List.of();
+        }
+        List<String> blocks = new ArrayList<>();
+        MarkdownSectionBuilder current = new MarkdownSectionBuilder();
+        try (BufferedReader reader = new BufferedReader(new StringReader(markdown))) {
+            boolean previousBlank = false;
+            String rawLine;
+            while ((rawLine = reader.readLine()) != null) {
+                String line = rawLine == null ? "" : rawLine.trim();
+                if (shouldSkipMineruMarkdownLine(line)) {
+                    continue;
+                }
+                if (line.isBlank()) {
+                    previousBlank = true;
+                    continue;
+                }
+
+                if (isMarkdownHeadingLine(line)) {
+                    flushMarkdownSection(blocks, current);
+                    current.startHeading(stripMarkdownHeading(line));
+                    previousBlank = false;
+                    continue;
+                }
+
+                String normalizedLine = normalizeMineruMarkdownLine(line);
+                if (normalizedLine.isBlank()) {
+                    previousBlank = true;
+                    continue;
+                }
+                current.appendContent(normalizedLine, previousBlank, isMarkdownTableLine(line));
+                previousBlank = false;
+            }
+        } catch (IOException ex) {
+            log.warn("[知识库管理] MinerU Markdown 结构化解析失败 error={}", ex.getMessage());
+            return List.of();
+        }
+        flushMarkdownSection(blocks, current);
+        return cleanupPdfBlocks(blocks);
+    }
+
+    private static boolean isMarkdownHeadingLine(String line) {
+        return line != null && line.matches("^#{1,6}\\s+.*$");
+    }
+
+    private static String stripMarkdownHeading(String line) {
+        if (line == null || line.isBlank()) {
+            return "";
+        }
+        return normalizeMineruMarkdownLine(line.replaceFirst("^#{1,6}\\s+", ""));
+    }
+
+    private static boolean isMarkdownTableLine(String line) {
+        if (line == null || line.isBlank()) {
+            return false;
+        }
+        String trimmed = line.trim();
+        return trimmed.contains("|") && !trimmed.matches("^\\|?\\s*:?-{3,}:?\\s*(\\|\\s*:?-{3,}:?\\s*)+\\|?$");
+    }
+
+    private static boolean shouldSkipMineruMarkdownLine(String line) {
+        if (line == null) {
+            return true;
+        }
+        String trimmed = line.trim();
+        return trimmed.startsWith("![")
+                || trimmed.matches("^Thinking\\.\\.\\..*")
+                || "Done".equalsIgnoreCase(trimmed);
+    }
+
+    private static void flushMarkdownSection(List<String> blocks, MarkdownSectionBuilder section) {
+        if (section == null || section.isBlank()) {
+            return;
+        }
+        blocks.add(section.build());
+        section.clear();
+    }
+
+    private static String normalizeMineruMarkdownLine(String line) {
+        if (line == null || line.isBlank()) {
+            return "";
+        }
+        String normalized = cleanDocText(line)
+                .replaceAll("^#{1,6}\\s*", "")
+                .replaceAll("([甲乙丙丁])\\s+方", "$1方")
+                .replaceAll("身\\s*份\\s*证\\s*号\\s*码", "身份证号码")
+                .replaceAll("联\\s*系\\s*电\\s*话", "联系电话")
+                .replaceAll("\\s*：\\s*", "：")
+                .replaceAll("\\s{2,}", " ")
+                .trim();
+        normalized = normalized.replaceAll("(?<=[\\p{IsHan}])\\s+(?=[\\p{IsHan}])", "");
+        normalized = normalized.replaceAll("(?<=[\\p{IsHan}])\\s+(?=[0-9A-Za-z])", " ");
+        normalized = normalized.replaceAll("(?<=[0-9A-Za-z])\\s+(?=[\\p{IsHan}])", " ");
+        return normalized.trim();
+    }
+
+    private static List<String> buildPdfSemanticBlocks(List<PdfLine> lines) {
+        if (lines == null || lines.isEmpty()) {
+            return List.of();
+        }
+        List<PdfLine> normalizedLines = normalizePdfLines(lines);
+        float bodyFontSize = estimatePdfBodyFontSize(normalizedLines);
+        float normalLineGap = estimatePdfLineGap(normalizedLines);
+        List<String> blocks = new ArrayList<>();
+        StringBuilder current = new StringBuilder();
+        boolean currentIsTable = false;
+        PdfLine previous = null;
+
+        for (PdfLine line : normalizedLines) {
+            String text = cleanPdfLineText(line.text());
+            if (text.isBlank()) {
+                continue;
+            }
+            boolean tableLine = isTableRow(text);
+            boolean headingLine = isPdfHeadingLine(line, text, bodyFontSize);
+            if (current.length() == 0) {
+                current.append(text);
+                currentIsTable = tableLine;
+                previous = new PdfLine(line.pageNo(), line.startX(), line.topY(), line.endX(), line.fontSize(), text);
+                continue;
+            }
+
+            if (headingLine || tableLine != currentIsTable) {
+                flushSemanticBlock(blocks, current);
+                current.append(text);
+                currentIsTable = tableLine;
+                previous = new PdfLine(line.pageNo(), line.startX(), line.topY(), line.endX(), line.fontSize(), text);
+                continue;
+            }
+
+            current.append(resolvePdfLineSeparator(previous, line, text, normalLineGap));
+            current.append(text);
+            previous = new PdfLine(line.pageNo(), line.startX(), line.topY(), line.endX(), line.fontSize(), text);
+        }
+        flushSemanticBlock(blocks, current);
+        return blocks;
+    }
+
+    private static List<PdfLine> normalizePdfLines(List<PdfLine> lines) {
+        if (lines == null || lines.isEmpty()) {
+            return List.of();
+        }
+        List<PdfLine> filteredLines = dropPdfNoiseLines(lines);
+        float normalLineGap = estimatePdfLineGap(filteredLines);
+        List<PdfLine> normalized = new ArrayList<>();
+        int index = 0;
+        while (index < filteredLines.size()) {
+            PdfLine current = filteredLines.get(index);
+            String currentText = cleanPdfLineText(current.text());
+            if (currentText.isBlank()) {
+                index++;
+                continue;
+            }
+            if (!isShortStackedFragment(currentText) || !isNarrowPdfLine(current)) {
+                normalized.add(new PdfLine(current.pageNo(), current.startX(), current.topY(), current.endX(), current.fontSize(), currentText));
+                index++;
+                continue;
+            }
+
+            StringBuilder merged = new StringBuilder(currentText);
+            float endX = current.endX();
+            float fontSize = current.fontSize();
+            int nextIndex = index + 1;
+            PdfLine previous = current;
+            while (nextIndex < filteredLines.size()) {
+                PdfLine next = filteredLines.get(nextIndex);
+                String nextText = cleanPdfLineText(next.text());
+                if (nextText.isBlank()
+                        || next.pageNo() != current.pageNo()
+                        || !isShortStackedFragment(nextText)
+                        || !isNarrowPdfLine(next)
+                        || Math.abs(next.startX() - current.startX()) > 10f) {
+                    break;
+                }
+                float lineGap = Math.abs(next.topY() - previous.topY());
+                float allowedGap = normalLineGap > 0 ? normalLineGap * 1.35f : 18f;
+                if (lineGap > Math.max(allowedGap, 18f)) {
+                    break;
+                }
+                merged.append(nextText);
+                endX = Math.max(endX, next.endX());
+                fontSize = Math.max(fontSize, next.fontSize());
+                previous = next;
+                nextIndex++;
+            }
+
+            normalized.add(new PdfLine(current.pageNo(), current.startX(), current.topY(), endX, fontSize, merged.toString()));
+            index = nextIndex;
+        }
+        return normalized;
+    }
+
+    private static List<PdfLine> dropPdfNoiseLines(List<PdfLine> lines) {
+        List<PdfLine> filtered = new ArrayList<>();
+        for (PdfLine line : lines) {
+            String text = cleanPdfLineText(line.text());
+            if (text.isBlank() || isPdfNoiseLine(text)) {
+                continue;
+            }
+            filtered.add(new PdfLine(line.pageNo(), line.startX(), line.topY(), line.endX(), line.fontSize(), text));
+        }
+        return filtered;
+    }
+
+    private static String resolvePdfLineSeparator(PdfLine previous, PdfLine current, String currentText, float normalLineGap) {
+        if (previous == null) {
+            return "";
+        }
+        if (previous.pageNo() != current.pageNo()) {
+            return shouldMergeAcrossPages(previous.text(), currentText) ? "" : "\n\n";
+        }
+
+        float lineGap = Math.abs(current.topY() - previous.topY());
+        boolean gapBreak = normalLineGap > 0 && lineGap > normalLineGap * 1.65f;
+        boolean indentBreak = Math.abs(current.startX() - previous.startX()) > 14f
+                && previous.text().matches(".*[。！？!?；;：:]$");
+        boolean inlineFragment = isLikelyInlineFragment(previous.text(), currentText);
+        boolean continuation = isLikelyContinuationLine(previous.text(), currentText);
+        if (inlineFragment || continuation) {
+            return "";
+        }
+        if (gapBreak || indentBreak) {
+            return "\n\n";
+        }
+        return "";
+    }
+
+    private static boolean shouldMergeAcrossPages(String previousText, String currentText) {
+        if (previousText == null || previousText.isBlank() || currentText == null || currentText.isBlank()) {
+            return false;
+        }
+        String previous = previousText.trim();
+        String current = currentText.trim();
+        if (startsWithStructureHeading(current) || isTableRow(current)) {
+            return false;
+        }
+        if (previous.matches(".*[。！？!?；;：:]$")) {
+            return false;
+        }
+        return !current.matches("^[第（一二三四五六七八九十0-9A-Za-z①②③④⑤⑥⑦⑧⑨⑩].*");
+    }
+
+    private static boolean isLikelyContinuationLine(String previousText, String currentText) {
+        if (previousText == null || previousText.isBlank() || currentText == null || currentText.isBlank()) {
+            return false;
+        }
+        String previous = previousText.trim();
+        String current = currentText.trim();
+        if (startsWithStructureHeading(current) || isTableRow(current)) {
+            return false;
+        }
+        if (!previous.matches(".*[。！？!?；;：:]$")) {
+            return true;
+        }
+        return current.matches("^[，,、；;：:）)].*");
+    }
+
+    private static boolean isLikelyInlineFragment(String previousText, String currentText) {
+        if (previousText == null || previousText.isBlank() || currentText == null || currentText.isBlank()) {
+            return false;
+        }
+        String previous = previousText.trim();
+        String current = currentText.trim();
+        if (startsWithStructureHeading(current) || isTableRow(current)) {
+            return false;
+        }
+        if (previous.length() <= 2 || current.length() <= 2) {
+            return true;
+        }
+        if (!previous.matches(".*[。！？!?；;：:]$")) {
+            return true;
+        }
+        return false;
+    }
+
+    private static boolean isPdfHeadingLine(PdfLine line, String text, float bodyFontSize) {
+        if (startsWithStructureHeading(text)) {
+            return true;
+        }
+        if (bodyFontSize <= 0) {
+            return false;
+        }
+        if (line.fontSize() >= bodyFontSize * 1.18f && text.length() <= 60) {
+            return true;
+        }
+        return line.startX() < 80f && text.length() <= 40 && text.matches("^[\\p{IsHan}A-Za-z0-9（）()、.\\-\\s]+$");
+    }
+
+    private static float estimatePdfBodyFontSize(List<PdfLine> lines) {
+        List<Float> sizes = new ArrayList<>();
+        for (PdfLine line : lines) {
+            if (line != null && line.fontSize() > 0) {
+                sizes.add(line.fontSize());
+            }
+        }
+        if (sizes.isEmpty()) {
+            return 0f;
+        }
+        Collections.sort(sizes);
+        return sizes.get(sizes.size() / 2);
+    }
+
+    private static float estimatePdfLineGap(List<PdfLine> lines) {
+        List<Float> gaps = new ArrayList<>();
+        PdfLine previous = null;
+        for (PdfLine line : lines) {
+            if (previous != null && previous.pageNo() == line.pageNo()) {
+                float gap = Math.abs(line.topY() - previous.topY());
+                if (gap > 1f && gap < 80f) {
+                    gaps.add(gap);
+                }
+            }
+            previous = line;
+        }
+        if (gaps.isEmpty()) {
+            return 0f;
+        }
+        Collections.sort(gaps);
+        return gaps.get(gaps.size() / 2);
+    }
+
+    private static String cleanPdfLineText(String raw) {
+        if (raw == null) {
+            return "";
+        }
+        return raw.replace('\u0000', ' ')
+                .replace('\u00A0', ' ')
+                .replace("\r", "\n")
+                .replaceAll("[\\t ]{3,}", "  ")
+                .trim();
+    }
+
+    private static boolean isShortStackedFragment(String text) {
+        if (text == null) {
+            return false;
+        }
+        String normalized = text.trim();
+        if (normalized.isBlank() || normalized.length() > 3) {
+            return false;
+        }
+        if (normalized.matches("^[甲乙丙丁戊己庚辛壬癸方页共号码证身份第材料邮寄地址合同期限试用期]{1,3}$")) {
+            return true;
+        }
+        return normalized.matches("^[0-9A-Za-z一二三四五六七八九十①②③④⑤⑥⑦⑧⑨⑩（）()：:./-]{1,3}$");
+    }
+
+    private static boolean isNarrowPdfLine(PdfLine line) {
+        if (line == null) {
+            return false;
+        }
+        return line.endX() - line.startX() <= 48f;
+    }
+
+    private static boolean isPdfNoiseLine(String text) {
+        if (text == null) {
+            return false;
+        }
+        String normalized = text.replace(" ", "").trim();
+        return normalized.matches("^第\\d+页共\\d+页$")
+                || normalized.matches("^第\\d+页$")
+                || normalized.matches("^共\\d+页$")
+                || normalized.matches("^Page\\d+$");
+    }
+
+    private static List<String> cleanupPdfBlocks(List<String> blocks) {
+        if (blocks == null || blocks.isEmpty()) {
+            return List.of();
+        }
+        List<String> cleaned = new ArrayList<>();
+        for (String raw : blocks) {
+            String block = cleanDocText(raw)
+                    .replaceAll("([甲乙丙丁])\\s*方", "$1方")
+                    .replaceAll("身\\s*份\\s*证\\s*号\\s*码", "身份证号码")
+                    .replaceAll("(身份证号)\\s*(码)", "$1$2")
+                    .replaceAll("第\\s*(\\d+)\\s*页\\s*共\\s*(\\d+)\\s*页", "第$1页共$2页")
+                    .replaceAll("([（(])\\s+", "$1")
+                    .replaceAll("\\s+([）)])", "$1")
+                    .replaceAll("\\s*第\\d+页共\\d+页\\s*", "")
+                    .replaceAll("\\n{2,}", "\n")
+                    .trim();
+            if (block.isBlank()) {
+                continue;
+            }
+            if (block.matches("^第\\d+页共\\d+页$") || block.matches("^第\\d+页$") || block.matches("^共\\d+页$")) {
+                continue;
+            }
+            cleaned.add(block);
+        }
+        return cleaned;
+    }
+
+    private static List<String> extractDocBlocks(byte[] content) throws Exception {
+        List<String> blocks = new ArrayList<>();
+        try (HWPFDocument document = new HWPFDocument(new ByteArrayInputStream(content))) {
+            Range range = document.getRange();
+            TableIterator tableIterator = new TableIterator(range);
+            int paragraphIndex = 0;
+            while (paragraphIndex < range.numParagraphs()) {
+                Paragraph paragraph = range.getParagraph(paragraphIndex);
+                if (paragraph.isInTable() && tableIterator.hasNext()) {
+                    Table table = tableIterator.next();
+                    String tableText = cleanDocText(table.text());
+                    if (!tableText.isBlank()) {
+                        blocks.add(tableText);
+                    }
+                    paragraphIndex = findNextParagraphIndex(range, table.getEndOffset(), paragraphIndex + 1);
+                    continue;
+                }
+                String text = cleanDocText(paragraph.text());
+                if (!text.isBlank()) {
+                    blocks.add(text);
+                }
+                paragraphIndex++;
+            }
+        }
+        return buildSemanticBlocks(blocks);
+    }
+
+    private static int findNextParagraphIndex(Range range, int endOffset, int fallback) {
+        for (int i = Math.max(0, fallback); i < range.numParagraphs(); i++) {
+            if (range.getParagraph(i).getStartOffset() >= endOffset) {
+                return i;
+            }
+        }
+        return Math.max(fallback, range.numParagraphs());
+    }
+
+    private static List<String> extractDocxBlocks(byte[] content) throws Exception {
+        List<String> blocks = new ArrayList<>();
+        try (XWPFDocument document = new XWPFDocument(new ByteArrayInputStream(content))) {
+            for (IBodyElement element : document.getBodyElements()) {
+                if (element instanceof XWPFParagraph paragraph) {
+                    String text = cleanDocText(paragraph.getText());
+                    if (!text.isBlank()) {
+                        blocks.add(text);
+                    }
+                } else if (element instanceof XWPFTable table) {
+                    String tableText = extractDocxTableText(table);
+                    if (!tableText.isBlank()) {
+                        blocks.add(tableText);
+                    }
+                }
+            }
+        }
+        return buildSemanticBlocks(blocks);
+    }
+
+    private static List<String> buildSemanticBlocks(List<String> physicalBlocks) {
+        if (physicalBlocks == null || physicalBlocks.isEmpty()) {
+            return List.of();
+        }
+        List<String> semanticBlocks = new ArrayList<>();
+        StringBuilder current = new StringBuilder();
+        boolean currentIsTable = false;
+        String previousTail = null;
+
+        for (String rawBlock : physicalBlocks) {
+            String block = cleanDocText(rawBlock);
+            if (block.isBlank()) {
+                continue;
+            }
+
+            boolean tableBlock = isTableBlock(block);
+            boolean structureStart = startsWithStructureHeading(block);
+            if (current.length() == 0) {
+                current.append(block);
+                currentIsTable = tableBlock;
+                previousTail = lastNonBlankLine(block);
+                continue;
+            }
+
+            if (tableBlock || currentIsTable || structureStart) {
+                flushSemanticBlock(semanticBlocks, current);
+                current.append(block);
+                currentIsTable = tableBlock;
+            } else {
+                current.append(shouldKeepPhysicalBreak(previousTail, block) ? "\n\n" : "\n");
+                current.append(block);
+            }
+            previousTail = lastNonBlankLine(block);
+        }
+        flushSemanticBlock(semanticBlocks, current);
+        return semanticBlocks;
+    }
+
+    private static void flushSemanticBlock(List<String> target, StringBuilder current) {
+        if (current.length() == 0) {
+            return;
+        }
+        String block = current.toString().trim();
+        current.setLength(0);
+        if (!block.isBlank()) {
+            target.add(block);
+        }
+    }
+
+    private static boolean shouldKeepPhysicalBreak(String previousTail, String currentBlock) {
+        if (previousTail == null || previousTail.isBlank() || currentBlock == null || currentBlock.isBlank()) {
+            return true;
+        }
+        String previous = previousTail.trim();
+        String current = firstNonBlankLine(currentBlock);
+        if (current.isBlank()) {
+            return true;
+        }
+        if (current.matches("^[，,。；;：:、）)].*")) {
+            return false;
+        }
+        if (!previous.matches(".*[。！？!?；;：:]$")) {
+            return false;
+        }
+        return true;
+    }
+
+    private static boolean startsWithStructureHeading(String block) {
+        return isStructureHeading(firstNonBlankLine(block));
+    }
+
+    private static boolean isTableBlock(String block) {
+        if (block == null || block.isBlank()) {
+            return false;
+        }
+        String[] lines = block.split("\n");
+        int tableRows = 0;
+        for (String line : lines) {
+            if (isTableRow(line == null ? "" : line.trim())) {
+                tableRows++;
+            }
+        }
+        return tableRows > 0;
+    }
+
+    private static String firstNonBlankLine(String text) {
+        if (text == null || text.isBlank()) {
+            return "";
+        }
+        for (String line : text.split("\n")) {
+            String trimmed = line == null ? "" : line.trim();
+            if (!trimmed.isBlank()) {
+                return trimmed;
+            }
+        }
+        return "";
+    }
+
+    private static String lastNonBlankLine(String text) {
+        if (text == null || text.isBlank()) {
+            return "";
+        }
+        String[] lines = text.split("\n");
+        for (int i = lines.length - 1; i >= 0; i--) {
+            String trimmed = lines[i] == null ? "" : lines[i].trim();
+            if (!trimmed.isBlank()) {
+                return trimmed;
+            }
+        }
+        return "";
+    }
+
+    private static String extractDocxTableText(XWPFTable table) {
+        List<String> lines = new ArrayList<>();
+        for (XWPFTableRow row : table.getRows()) {
+            List<String> cells = new ArrayList<>();
+            for (XWPFTableCell cell : row.getTableCells()) {
+                cells.add(cleanDocText(cell.getText()));
+            }
+            String joined = String.join("\t", cells).trim();
+            if (!joined.isBlank()) {
+                lines.add(joined);
+            }
+        }
+        return String.join("\n", lines).trim();
+    }
+
+    private static String cleanDocText(String raw) {
+        return normalizeStructuredBlock(raw);
+    }
+
+    private static String normalizeStructuredBlock(String raw) {
+        if (raw == null) {
+            return "";
+        }
+        String normalized = raw
+                .replace('\u0000', ' ')
+                .replace('\u0007', ' ')
+                .replace('\u000b', '\n')
+                .replace('\u00A0', ' ')
+                .replace("\r\n", "\n")
+                .replace('\r', '\n');
+        String[] lines = normalized.split("\n", -1);
+        StringBuilder cleaned = new StringBuilder();
+        int blankLines = 0;
+        for (String line : lines) {
+            String cleanedLine = cleanStructuredLine(line);
+            if (cleanedLine.isBlank()) {
+                blankLines++;
+                continue;
+            }
+            if (cleaned.length() > 0) {
+                cleaned.append('\n');
+            }
+            cleaned.append(cleanedLine);
+            blankLines = 0;
+        }
+        return cleaned.toString().trim();
+    }
+
+    private static String cleanStructuredLine(String raw) {
+        if (raw == null) {
+            return "";
+        }
+        int end = raw.length();
+        while (end > 0 && Character.isWhitespace(raw.charAt(end - 1))) {
+            end--;
+        }
+        StringBuilder cleaned = new StringBuilder(end);
+        for (int i = 0; i < end; i++) {
+            char ch = raw.charAt(i);
+            if (Character.isISOControl(ch) && ch != '\t') {
+                continue;
+            }
+            cleaned.append(ch);
+        }
+        return cleaned.toString();
+    }
+
+    private record PdfLine(int pageNo, float startX, float topY, float endX, float fontSize, String text) {
+    }
+
+    private static final class MarkdownSectionBuilder {
+        private final StringBuilder text = new StringBuilder();
+
+        private void startHeading(String heading) {
+            clear();
+            appendLine(heading);
+        }
+
+        private void appendContent(String content, boolean previousBlank, boolean tableLine) {
+            if (content == null || content.isBlank()) {
+                return;
+            }
+            if (text.length() == 0) {
+                appendLine(content);
+                return;
+            }
+            if (tableLine) {
+                text.append('\n');
+            } else if (previousBlank) {
+                text.append("\n\n");
+            } else {
+                text.append('\n');
+            }
+            appendLine(content);
+        }
+
+        private void appendLine(String line) {
+            if (line != null && !line.isBlank()) {
+                text.append(line.trim());
+            }
+        }
+
+        private boolean isBlank() {
+            return text.toString().trim().isBlank();
+        }
+
+        private String build() {
+            return text.toString().trim();
+        }
+
+        private void clear() {
+            text.setLength(0);
+        }
+    }
+
+    private static final class LayoutAwarePdfStripper extends PDFTextStripper {
+        private final List<PdfLine> lines = new ArrayList<>();
+        private final StringBuilder rawText = new StringBuilder();
+
+        private LayoutAwarePdfStripper() throws IOException {
+            super();
+            setSortByPosition(true);
+            setLineSeparator("\n");
+            setSuppressDuplicateOverlappingText(true);
+        }
+
+        @Override
+        protected void writeString(String text, List<TextPosition> textPositions) throws IOException {
+            super.writeString(text, textPositions);
+            String normalized = cleanPdfLineText(text);
+            if (normalized.isBlank() || textPositions == null || textPositions.isEmpty()) {
+                return;
+            }
+            float startX = Float.MAX_VALUE;
+            float endX = 0f;
+            float topY = Float.MAX_VALUE;
+            float fontSize = 0f;
+            for (TextPosition position : textPositions) {
+                startX = Math.min(startX, position.getXDirAdj());
+                endX = Math.max(endX, position.getXDirAdj() + position.getWidthDirAdj());
+                topY = Math.min(topY, position.getYDirAdj());
+                fontSize = Math.max(fontSize, position.getFontSizeInPt());
+            }
+            lines.add(new PdfLine(getCurrentPageNo(), startX, topY, endX, fontSize, normalized));
+            if (rawText.length() > 0) {
+                rawText.append('\n');
+            }
+            rawText.append(normalized);
+        }
+
+        private List<PdfLine> lines() {
+            return lines;
+        }
+
+        private String getRawText() {
+            return rawText.toString();
+        }
     }
 
 }

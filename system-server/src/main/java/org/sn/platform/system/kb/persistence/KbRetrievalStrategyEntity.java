@@ -6,59 +6,92 @@ import jakarta.persistence.Id;
 import jakarta.persistence.Table;
 import java.time.Instant;
 
+/**
+ * 检索策略实体。
+ * <p>
+ * 对应表：kb_retrieval_strategy
+ * <p>
+ * 用来保存后台配置的查询阶段检索策略，包括主检索方式、文件管理检索方式、
+ * 召回阈值、重排开关以及作用域信息。
+ */
 @Entity
 @Table(name = "kb_retrieval_strategy")
 public class KbRetrievalStrategyEntity {
 
+    /** 策略编码，主键。 */
     @Id
     @Column(name = "strategy_code", length = 64, nullable = false)
     private String strategyCode;
 
+    /** 策略名称。 */
     @Column(name = "name", length = 128, nullable = false)
     private String name;
 
+    /** 主检索方式，例如 HYBRID、SUMMARY_INDEX。 */
+    @Column(name = "retrieval_mode", length = 64)
+    private String retrievalMode;
+
+    /** 文件管理检索方式，仅文件管理类检索策略使用。 */
+    @Column(name = "file_retrieval_mode", length = 64)
+    private String fileRetrievalMode;
+
+    /** 作用域展示文案。 */
     @Column(name = "scope_label", length = 128)
     private String scopeLabel;
 
+    /** 作用域类型。 */
     @Column(name = "scope_type", length = 32, nullable = false)
     private String scopeType;
 
+    /** 作用域ID。 */
     @Column(name = "scope_id", length = 64)
     private String scopeId;
 
+    /** 首轮召回数量。 */
     @Column(name = "recall_top_k")
     private Integer recallTopK;
 
+    /** 候选集数量。 */
     @Column(name = "candidate_top_k")
     private Integer candidateTopK;
 
+    /** 重排后保留数量。 */
     @Column(name = "rerank_top_n")
     private Integer rerankTopN;
 
+    /** 相似度阈值。 */
     @Column(name = "similarity_threshold")
     private Double similarityThreshold;
 
+    /** 是否启用查询改写。 */
     @Column(name = "enable_query_rewrite")
     private Boolean enableQueryRewrite;
 
+    /** 是否启用多查询扩展。 */
     @Column(name = "enable_multi_query")
     private Boolean enableMultiQuery;
 
+    /** 是否启用重排。 */
     @Column(name = "enable_rerank")
     private Boolean enableRerank;
 
+    /** 是否启用上下文压缩。 */
     @Column(name = "enable_compress")
     private Boolean enableCompress;
 
+    /** 策略说明。 */
     @Column(name = "description", length = 1024)
     private String description;
 
+    /** 标签 JSON。 */
     @Column(name = "tags_json", columnDefinition = "TEXT")
     private String tagsJson;
 
+    /** 创建时间。 */
     @Column(name = "created_at", nullable = false)
     private Instant createdAt;
 
+    /** 更新时间。 */
     @Column(name = "updated_at", nullable = false)
     private Instant updatedAt;
 
@@ -76,6 +109,22 @@ public class KbRetrievalStrategyEntity {
 
     public void setName(String name) {
         this.name = name;
+    }
+
+    public String getRetrievalMode() {
+        return retrievalMode;
+    }
+
+    public void setRetrievalMode(String retrievalMode) {
+        this.retrievalMode = retrievalMode;
+    }
+
+    public String getFileRetrievalMode() {
+        return fileRetrievalMode;
+    }
+
+    public void setFileRetrievalMode(String fileRetrievalMode) {
+        this.fileRetrievalMode = fileRetrievalMode;
     }
 
     public String getScopeLabel() {
@@ -198,4 +247,3 @@ public class KbRetrievalStrategyEntity {
         this.updatedAt = updatedAt;
     }
 }
-

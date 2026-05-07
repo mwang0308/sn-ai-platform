@@ -63,11 +63,6 @@ public class MinioDocumentFileStorage implements DocumentFileStorage {
         }
         if (file.getStorageBucket() == null || file.getStorageBucket().isBlank()
                 || file.getStorageObjectKey() == null || file.getStorageObjectKey().isBlank()) {
-            if (file.getContent() != null && file.getContent().length > 0) {
-                log.info("[MinIO文件存储] 文件缺少对象存储位置，使用数据库历史内容 documentId={} fileName={} size={}",
-                        file.getDocumentId(), file.getFileName(), file.getContent().length);
-                return file.getContent();
-            }
             throw new IllegalStateException("Missing MinIO storage location for document file: " + file.getDocumentId());
         }
         log.info("[MinIO文件存储] 准备读取文件 documentId={} bucket={} objectKey={} fileName={}",

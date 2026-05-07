@@ -1,5 +1,8 @@
 package org.sn.platform.ai.internal.service.index;
 
+import java.util.List;
+import org.sn.platform.ai.internal.dto.index.IndexChunkDto;
+import org.sn.platform.ai.internal.dto.index.PublishTaskIndexRequest;
 import org.sn.platform.common.kb.FrontIndexRuleType;
 import org.springframework.stereotype.Component;
 
@@ -11,9 +14,9 @@ public class ParentChildIndexChunkStrategy extends AbstractFrontIndexStrategy {
     }
 
     @Override
-    public java.util.List<org.sn.platform.ai.internal.dto.index.IndexChunkDto> buildChunks(org.sn.platform.ai.internal.dto.index.PublishTaskIndexRequest request) {
+    public List<IndexChunkDto> buildChunks(PublishTaskIndexRequest request) {
         return childChunks(request).stream()
-                .map(chunk -> derivedChunk(chunk, "", chunk.chunkText(), "child", chunk.chunkOrder(), java.util.Map.of()))
+                .map(chunk -> derivedChunk(chunk, "", chunk.chunkText(), "child", chunk.chunkOrder(), null))
                 .toList();
     }
 }

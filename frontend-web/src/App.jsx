@@ -30,6 +30,8 @@ const viewTabs = [
 const emptyStrategy = {
   strategyCode: "",
   name: "",
+  retrievalMode: "HYBRID",
+  fileRetrievalMode: "SEGMENT_LOCATE",
   scopeType: "GLOBAL",
   scopeId: "",
   recallTopK: 8,
@@ -44,15 +46,112 @@ const emptyStrategy = {
   tags: ""
 };
 
-const chunkStrategyOptions = [
+const chunkingModeOptions = [
+  { value: "SENTENCE", label: "按句子", desc: "按句子和语义停顿切分，适合问答型文档和制度说明。" },
+  { value: "SIZE", label: "按大小", desc: "按固定长度切分，适合通用文本和快速建库场景。" },
+  { value: "RECURSIVE", label: "递归分片", desc: "先按段落再按句子递进切分，兼顾稳定性和上下文完整度。" },
+  { value: "DOCUMENT_STRUCTURE", label: "文档结构", desc: "优先按标题、章节、条款等结构切分，适合规章制度和手册。" },
+  { value: "DELIMITER", label: "分隔符分片", desc: "按自定义分隔符切分，适合按换行、双换行或特殊标记组织的文档。" },
+  { value: "PARENT_CHILD", label: "父子分片", desc: "保留父块语境并拆出子块，适合长制度、FAQ 和复杂条款。" }
+];
+
+const frontIndexOptions = [
   { value: "SUMMARY", label: "摘要索引", desc: "向量库存摘要，原文块单独保存，通过 source chunk 回溯完整正文。" },
   { value: "PARENT_CHILD", label: "父子索引", desc: "父块保留完整上下文，子块进入向量库做召回，命中后回填父块。" },
   { value: "HYPOTHETICAL_QUESTION", label: "假设性问题索引", desc: "为每个源块生成多个问题向量，适合处理问法和原文表达不一致的场景。" },
   { value: "METADATA", label: "元数据索引", desc: "先打标签再做语义检索，适合需要按时间、主题、作者等条件过滤的知识库。" }
 ];
 
+const fileRetrievalModeOptions = [
+  { value: "SEGMENT_LOCATE", label: "片段定位", desc: "按分段或片段定位原文，适合按句子、按大小、递归分片场景。" },
+  { value: "SECTION_NAVIGATION", label: "章节导航", desc: "优先回到章节和标题结构，适合按文档结构分片场景。" },
+  { value: "PARENT_CONTEXT", label: "父块回填", desc: "命中子块后回填父块语境，适合父子分片和长文档处理。" }
+];
+
+const retrievalModeOptions = [
+  { value: "SUMMARY_INDEX", label: "摘要索引" },
+  { value: "PARENT_CHILD_INDEX", label: "父子索引" },
+  { value: "HYPOTHETICAL_QUESTION_INDEX", label: "假设性问题索引" },
+  { value: "METADATA_INDEX", label: "元数据索引" },
+  { value: "HYBRID", label: "混合检索" },
+  { value: "FILE_MANAGER", label: "文件管理检索" }
+];
+
+const documentStatusLabels = {
+  SAVED: "已保存",
+  PUBLISHING: "发布中",
+  PUBLISHED: "已发布",
+  PROCESSING: "处理中",
+  SUCCESS: "成功",
+  FAILED: "失败",
+  DRAFT: "草稿"
+};
+
+const formatDateTime = (value) => {
+  if (!value) return "-";
+  const raw = String(value).trim();
+  const directMatch = raw.match(/^(\d{4})-(\d{2})-(\d{2})[T\s](\d{2}):(\d{2})(?::(\d{2}))?/);
+  if (directMatch && !/[zZ]|[+-]\d{2}:\d{2}$/.test(raw)) {
+    const [, year, month, day, hour, minute, second = "00"] = directMatch;
+    return `${year}-${month}-${day} ${hour}:${minute}:${second}`;
+  }
+  const date = new Date(raw);
+  if (Number.isNaN(date.getTime())) return String(value);
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+};
+
+const formatDocumentStatus = (status) => {
+  if (!status) return "-";
+  return documentStatusLabels[status] || status;
+};
+
+const countPreviewLines = (value) => {
+  if (!value) return 0;
+  return String(value)
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean).length;
+};
+
+const groupParentChildPreviews = (previews) => {
+  const groups = [];
+  const parentMap = new Map();
+  (Array.isArray(previews) ? previews : []).forEach((item, index) => {
+    const role = item?.role || "";
+    const parentRef = item?.parentRef || "";
+    if (role === "parent") {
+      const group = { parent: item, children: [] };
+      groups.push(group);
+      if (parentRef) parentMap.set(parentRef, group);
+      return;
+    }
+    if (role === "child" && parentRef && parentMap.has(parentRef)) {
+      parentMap.get(parentRef).children.push(item);
+      return;
+    }
+    groups.push({ parent: null, children: [item], key: `orphan-${index}` });
+  });
+  return groups;
+};
+
+const formatParentChildPreviewTitle = (childNo) => `子片 ${childNo}`;
+
+const recommendFileRetrievalMode = (chunkingMode) => {
+  switch (chunkingMode) {
+    case "DOCUMENT_STRUCTURE":
+      return "SECTION_NAVIGATION";
+    case "PARENT_CHILD":
+      return "PARENT_CONTEXT";
+    default:
+      return "SEGMENT_LOCATE";
+  }
+};
+
 const defaultChunkForm = {
-  ruleType: "SUMMARY",
+  chunkingMode: "SIZE",
+  frontIndexType: "SUMMARY",
+  fileRetrievalMode: "SEGMENT_LOCATE",
   sourceChunkSize: 1200,
   sourceChunkOverlap: 160,
   minChunkLength: 120,
@@ -60,34 +159,53 @@ const defaultChunkForm = {
   parentOverlap: 180,
   childChunkSize: 480,
   childOverlap: 60,
+  delimiter: "\\n",
   summarySentenceCount: 3,
   hypotheticalQuestionCount: 3,
   metadataKeywordCount: 4
 };
 
-const chunkFieldGroups = {
-  SUMMARY: [
+const chunkingFieldGroups = {
+  SENTENCE: [
     { key: "sourceChunkSize", label: "源块长度", help: "摘要索引前先切原文块，控制单次摘要的上下文窗口。" },
-    { key: "sourceChunkOverlap", label: "源块重叠", help: "相邻原文块保留上下文，避免摘要跨段失真。" },
-    { key: "minChunkLength", label: "最小长度", help: "过滤掉过短原文块，减少无意义摘要入口。" },
-    { key: "summarySentenceCount", label: "摘要句数", help: "每个源块生成的摘要句数上限。" }
+    { key: "sourceChunkOverlap", label: "源块重叠", help: "按句子聚合时保留上下文，避免切断问答和定义。" },
+    { key: "minChunkLength", label: "最小长度", help: "过滤掉过短句子块，减少碎片化结果。" }
+  ],
+  SIZE: [
+    { key: "sourceChunkSize", label: "分片长度", help: "按固定字符长度切分，是最通用的分片控制项。" },
+    { key: "sourceChunkOverlap", label: "分片重叠", help: "相邻分片保留重复内容，减少跨段断裂。" },
+    { key: "minChunkLength", label: "最小长度", help: "过滤掉过短尾块，减少噪声分片。" }
+  ],
+  RECURSIVE: [
+    { key: "sourceChunkSize", label: "目标长度", help: "优先按段落收敛，不够再递归细分到句子级。" },
+    { key: "sourceChunkOverlap", label: "重叠长度", help: "递归切分后为相邻块补一些上下文。" },
+    { key: "minChunkLength", label: "最小长度", help: "避免递归后出现过短碎片。" }
+  ],
+  DOCUMENT_STRUCTURE: [
+    { key: "sourceChunkSize", label: "结构块上限", help: "单个章节过长时，按该长度继续拆分。" },
+    { key: "sourceChunkOverlap", label: "结构块重叠", help: "跨章节边界时补足少量上下文。" },
+    { key: "minChunkLength", label: "最小长度", help: "过滤掉只有标题的过短结构块。" }
+  ],
+  DELIMITER: [
+    { key: "delimiter", label: "分隔符", help: "支持直接填写 \\n、\\n\\n、--- 等分隔符文本。", inputType: "text", placeholder: "\\n" },
+    { key: "minChunkLength", label: "最小长度", help: "过滤掉按分隔符切完后过短的片段。" }
   ],
   PARENT_CHILD: [
     { key: "parentChunkSize", label: "父块长度", help: "父块保留完整语境，命中子块后回填给 LLM。" },
     { key: "parentOverlap", label: "父块重叠", help: "跨章节或跨条款时保留连续上下文。" },
-    { key: "childChunkSize", label: "子块长度", help: "子块进入向量库，建议明显小于父块。" },
+    { key: "childChunkSize", label: "子块长度", help: "子块进入向量检索，建议明显小于父块。" },
     { key: "childOverlap", label: "子块重叠", help: "避免子块切断条件、定义和列举项。" }
+  ]
+};
+
+const frontIndexFieldGroups = {
+  SUMMARY: [
+    { key: "summarySentenceCount", label: "摘要句数", help: "每个源块生成的摘要句数上限。" }
   ],
   HYPOTHETICAL_QUESTION: [
-    { key: "sourceChunkSize", label: "源块长度", help: "每个源块都会被用来生成问题，长度不要过大。" },
-    { key: "sourceChunkOverlap", label: "源块重叠", help: "保留相邻块上下文，减少问题生成断裂。" },
-    { key: "minChunkLength", label: "最小长度", help: "避免为标题碎片生成低质量问题。" },
     { key: "hypotheticalQuestionCount", label: "问题数量", help: "每个源块生成多少个假设性问题向量。" }
   ],
   METADATA: [
-    { key: "sourceChunkSize", label: "源块长度", help: "元数据标注仍基于源块执行，控制标签颗粒度。" },
-    { key: "sourceChunkOverlap", label: "源块重叠", help: "保持标签提取的上下文完整性。" },
-    { key: "minChunkLength", label: "最小长度", help: "过滤过短片段，减少错误标签。" },
     { key: "metadataKeywordCount", label: "关键词数量", help: "每个源块抽取的关键词上限，用于过滤和检索说明。" }
   ]
 };
@@ -299,6 +417,108 @@ function AdminView() {
   const [chunkPreviewBusy, setChunkPreviewBusy] = useState(false);
   const [chunkPreviewList, setChunkPreviewList] = useState([]);
   const [chunkPreviewTotal, setChunkPreviewTotal] = useState(0);
+  const parentChildPreviewGroups = chunkConfigForm.chunkingMode === "PARENT_CHILD"
+    ? groupParentChildPreviews(chunkPreviewList)
+    : [];
+  const parentPreviewCount = parentChildPreviewGroups.filter((group) => group.parent).length;
+  const childPreviewCount = parentChildPreviewGroups.reduce((sum, group) => sum + (Array.isArray(group.children) ? group.children.length : 0), 0);
+  const knowledgePreviewChunkGroups = Array.isArray(modalPreviewInfo?.chunks)
+    ? groupParentChildPreviews(modalPreviewInfo.chunks)
+    : [];
+  const knowledgePreviewFullChunkGroups = Array.isArray(modalPreviewInfo?.fullChunks)
+    ? groupParentChildPreviews(modalPreviewInfo.fullChunks)
+    : knowledgePreviewChunkGroups;
+  const knowledgePreviewHasParentChildChunks = Array.isArray(modalPreviewInfo?.chunks)
+    && modalPreviewInfo.chunks.some((item) => item?.role === "parent" || item?.role === "child");
+  const knowledgePreviewParentCount = knowledgePreviewChunkGroups.filter((group) => group.parent).length;
+  const knowledgePreviewChildCount = knowledgePreviewChunkGroups.reduce((sum, group) => sum + (Array.isArray(group.children) ? group.children.length : 0), 0);
+  const renderParentChildPreviewGroups = (groups, fullGroups = groups, orphanClassName = "segment-block clickable") => (
+    groups.map((group, idx) => {
+      const fullGroup = fullGroups[idx] || group;
+      return (
+        <div key={group.parent?.parentRef || group.key || `pcg-${idx}`} className="parent-child-preview-group">
+          {group.parent ? (
+            <>
+              <div
+                className="parent-preview-card clickable"
+                onClick={() => setSegmentDetailModal({
+                  title: `父片 ${idx + 1}`,
+                  content: fullGroup.parent?.content || group.parent.content || ""
+                })}
+                role="button"
+                tabIndex={0}
+              >
+                <div className="parent-preview-head">
+                  <div className="parent-preview-title-row">
+                    <span className="segment-badge parent">{`父片 ${idx + 1}`}</span>
+                  </div>
+                  <div className="parent-preview-meta">
+                    <span>{(group.parent.content || "").length} 字</span>
+                    <span>{countPreviewLines(group.parent.content)} 行</span>
+                    <span>{group.children.length} 个子片</span>
+                  </div>
+                </div>
+                <div className="segment-content segment-content-clamp parent">{group.parent.content}</div>
+              </div>
+              <div className="child-preview-panel">
+                <div className="child-preview-panel-head">
+                  <span className="child-preview-panel-title">子片清单</span>
+                  <span className="child-preview-panel-count">{group.children.length} 条</span>
+                </div>
+                <div className="child-preview-list">
+                  {group.children.map((child, childIdx) => {
+                    const fullChild = fullGroup.children?.[childIdx] || child;
+                    return (
+                      <div
+                        key={`${group.parent.parentRef || idx}-child-${childIdx}`}
+                        className="child-preview-card clickable"
+                        onClick={() => setSegmentDetailModal({
+                          title: formatParentChildPreviewTitle(childIdx + 1),
+                          content: fullChild.content || child.content || ""
+                        })}
+                        role="button"
+                        tabIndex={0}
+                      >
+                        <div className="child-preview-head">
+                          <div className="child-preview-title-row">
+                            <span className="segment-badge child">{formatParentChildPreviewTitle(childIdx + 1)}</span>
+                          </div>
+                          <div className="child-preview-meta">
+                            <span>{(child.content || "").length} 字</span>
+                            <span>{countPreviewLines(child.content)} 行</span>
+                          </div>
+                        </div>
+                        <div className="segment-content segment-content-clamp child">{child.content}</div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </>
+          ) : (
+            group.children.map((item, orphanIdx) => {
+              const fullChild = fullGroup.children?.[orphanIdx] || item;
+              return (
+                <div
+                  key={`orphan-${idx}-${orphanIdx}`}
+                  className={orphanClassName}
+                  onClick={() => setSegmentDetailModal({
+                    title: fullChild.title || item.title || `分片 ${orphanIdx + 1}`,
+                    content: fullChild.content || item.content || ""
+                  })}
+                  role="button"
+                  tabIndex={0}
+                >
+                  <div className="segment-number">{item.title || `分片 ${orphanIdx + 1}`}</div>
+                  <div className="segment-content segment-content-clamp preview-segment-text">{item.content}</div>
+                </div>
+              );
+            })
+          )}
+        </div>
+      );
+    })
+  );
   const [publishCandidate, setPublishCandidate] = useState(null); // { directoryId, loading, documentId, fileName, error }
   const [msg, setMsg] = useState("");
   const [strategyForm, setStrategyForm] = useState(emptyStrategy);
@@ -315,18 +535,23 @@ function AdminView() {
 
   const normalizeChunkForm = (doc) => {
     const config = doc?.chunkConfig || {};
-    const legacyRuleMap = {
-      FIXED: "SUMMARY",
-      SENTENCE: "SUMMARY",
-      TOKEN: "SUMMARY",
-      PARAGRAPH: "SUMMARY",
-      RECURSIVE: "SUMMARY",
-      HEADING: "PARENT_CHILD"
+    const legacyChunkingModeMap = {
+      FIXED: "SIZE",
+      TOKEN: "SIZE",
+      SENTENCE: "SENTENCE",
+      PARAGRAPH: "RECURSIVE",
+      RECURSIVE: "RECURSIVE",
+      HEADING: "DOCUMENT_STRUCTURE",
+      DELIMITER: "DELIMITER"
     };
-    const normalizedRuleType = legacyRuleMap[doc?.chunkRuleType] || doc?.chunkRuleType || "SUMMARY";
+    const normalizedChunkingMode = legacyChunkingModeMap[doc?.chunkingMode] || legacyChunkingModeMap[doc?.chunkRuleType] || doc?.chunkingMode || "SIZE";
+    const normalizedFrontIndexType = doc?.frontIndexType || doc?.chunkRuleType || "SUMMARY";
+    const normalizedFileRetrievalMode = doc?.fileRetrievalMode || recommendFileRetrievalMode(normalizedChunkingMode);
     return {
       ...defaultChunkForm,
-      ruleType: normalizedRuleType,
+      chunkingMode: normalizedChunkingMode,
+      frontIndexType: normalizedFrontIndexType,
+      fileRetrievalMode: normalizedFileRetrievalMode,
       sourceChunkSize:
         Number(config.sourceChunkSize) > 0
           ? Number(config.sourceChunkSize)
@@ -348,6 +573,7 @@ function AdminView() {
       parentOverlap: Number(config.parentOverlap) >= 0 ? Number(config.parentOverlap) : defaultChunkForm.parentOverlap,
       childChunkSize: Number(config.childChunkSize) > 0 ? Number(config.childChunkSize) : defaultChunkForm.childChunkSize,
       childOverlap: Number(config.childOverlap) >= 0 ? Number(config.childOverlap) : defaultChunkForm.childOverlap,
+      delimiter: typeof config.delimiter === "string" && config.delimiter ? config.delimiter : defaultChunkForm.delimiter,
       summarySentenceCount: Number(config.summarySentenceCount) > 0 ? Number(config.summarySentenceCount) : defaultChunkForm.summarySentenceCount,
       hypotheticalQuestionCount:
         Number(config.hypotheticalQuestionCount) > 0 ? Number(config.hypotheticalQuestionCount) : defaultChunkForm.hypotheticalQuestionCount,
@@ -356,15 +582,8 @@ function AdminView() {
     };
   };
 
-  const buildChunkConfigPayload = (form) => {
-    switch (form.ruleType) {
-      case "SUMMARY":
-        return {
-          sourceChunkSize: Number(form.sourceChunkSize),
-          sourceChunkOverlap: Number(form.sourceChunkOverlap),
-          minChunkLength: Number(form.minChunkLength),
-          summarySentenceCount: Number(form.summarySentenceCount)
-        };
+  const buildChunkPreviewConfigPayload = (form) => {
+    switch (form.chunkingMode) {
       case "PARENT_CHILD":
         return {
           parentChunkSize: Number(form.parentChunkSize),
@@ -372,22 +591,42 @@ function AdminView() {
           childChunkSize: Number(form.childChunkSize),
           childOverlap: Number(form.childOverlap)
         };
-      case "HYPOTHETICAL_QUESTION":
+      case "DELIMITER":
         return {
-          sourceChunkSize: Number(form.sourceChunkSize),
-          sourceChunkOverlap: Number(form.sourceChunkOverlap),
-          minChunkLength: Number(form.minChunkLength),
-          hypotheticalQuestionCount: Number(form.hypotheticalQuestionCount)
+          delimiter: form.delimiter || "\\n",
+          minChunkLength: Number(form.minChunkLength)
         };
-      case "METADATA":
+      case "SENTENCE":
+      case "SIZE":
+      case "RECURSIVE":
+      case "DOCUMENT_STRUCTURE":
       default:
         return {
           sourceChunkSize: Number(form.sourceChunkSize),
           sourceChunkOverlap: Number(form.sourceChunkOverlap),
-          minChunkLength: Number(form.minChunkLength),
-          metadataKeywordCount: Number(form.metadataKeywordCount)
+          minChunkLength: Number(form.minChunkLength)
         };
     }
+  };
+
+  const buildChunkConfigPayload = (form) => {
+    const payload = {
+      ...buildChunkPreviewConfigPayload(form)
+    };
+    switch (form.frontIndexType) {
+      case "SUMMARY":
+        payload.summarySentenceCount = Number(form.summarySentenceCount);
+        break;
+      case "HYPOTHETICAL_QUESTION":
+        payload.hypotheticalQuestionCount = Number(form.hypotheticalQuestionCount);
+        break;
+      case "METADATA":
+        payload.metadataKeywordCount = Number(form.metadataKeywordCount);
+        break;
+      default:
+        break;
+    }
+    return payload;
   };
 
   const loadAll = async () => {
@@ -791,10 +1030,12 @@ function AdminView() {
 
   const loadChunkPreview = async (documentId, form) => {
     if (!documentId) return null;
-    const config = buildChunkConfigPayload(form);
+    const config = buildChunkPreviewConfigPayload(form);
     const payload = {
       documentId,
-      ruleType: form.ruleType,
+      chunkingMode: form.chunkingMode,
+      frontIndexType: form.frontIndexType,
+      fileRetrievalMode: form.fileRetrievalMode,
       config
     };
     setChunkPreviewBusy(true);
@@ -852,7 +1093,7 @@ function AdminView() {
     return () => clearTimeout(timer);
   }, [
     chunkConfigModal?.documentId,
-    chunkConfigForm.ruleType,
+    chunkConfigForm.chunkingMode,
     chunkConfigForm.sourceChunkSize,
     chunkConfigForm.sourceChunkOverlap,
     chunkConfigForm.minChunkLength,
@@ -883,7 +1124,9 @@ function AdminView() {
           documentId: chunkConfigModal.documentId,
           directoryId: chunkConfigModal.directoryId,
           fileName: chunkConfigModal.fileName,
-          ruleType: chunkConfigForm.ruleType,
+          chunkingMode: chunkConfigForm.chunkingMode,
+          frontIndexType: chunkConfigForm.frontIndexType,
+          fileRetrievalMode: chunkConfigForm.fileRetrievalMode,
           config: payload.config
         })
       });
@@ -964,7 +1207,9 @@ function AdminView() {
         body: JSON.stringify({
           documentId,
           directoryId: directory.id,
-          ruleType: publishForm.ruleType,
+          chunkingMode: publishForm.chunkingMode,
+          frontIndexType: publishForm.frontIndexType,
+          fileRetrievalMode: publishForm.fileRetrievalMode,
           config: buildChunkConfigPayload(publishForm)
         })
       });
@@ -1004,6 +1249,8 @@ function AdminView() {
   const saveStrategy = async () => {
     const payload = {
       ...strategyForm,
+      retrievalMode: strategyForm.retrievalMode,
+      fileRetrievalMode: strategyForm.retrievalMode === "FILE_MANAGER" ? strategyForm.fileRetrievalMode : null,
       recallTopK: Number(strategyForm.recallTopK),
       candidateTopK: Number(strategyForm.candidateTopK),
       rerankTopN: Number(strategyForm.rerankTopN),
@@ -1033,6 +1280,8 @@ function AdminView() {
     setStrategyForm({
       strategyCode: s.strategyCode,
       name: s.name,
+      retrievalMode: s.retrievalMode || "HYBRID",
+      fileRetrievalMode: s.fileRetrievalMode || "SEGMENT_LOCATE",
       scopeType: s.scopeType || "GLOBAL",
       scopeId: s.scopeId || "",
       recallTopK: s.recallTopK ?? 8,
@@ -1303,9 +1552,9 @@ function AdminView() {
                 <tbody>
                   {activeDirectoryDocs.map((doc) => (
                     <tr key={doc.documentId}>
-                      <td>{doc.fileName || doc.documentId}</td>
-                      <td>{doc.status || "-"}</td>
-                      <td>{doc.updatedAt ? String(doc.updatedAt).replace("T", " ").slice(0, 19) : "-"}</td>
+                      <td className="doc-file-cell" title={doc.fileName || doc.documentId}>{doc.fileName || doc.documentId}</td>
+                      <td className="doc-status-cell">{formatDocumentStatus(doc.status)}</td>
+                      <td className="doc-time-cell">{formatDateTime(doc.updatedAt)}</td>
                       <td className="row-actions">
                         <button onClick={() => { const dir = findDirectory(activeDirectoryId); if (dir) { void openKnowledgePreview(dir, doc); } }}>查看</button>
                         <button onClick={() => { const dir = findDirectory(activeDirectoryId); if (dir) { openUploadModal(dir); } }}>上传新版本</button>
@@ -1458,16 +1707,23 @@ function AdminView() {
                 )}
                 {modalPreviewInfo && (
                   <div className="preview-block modal-preview-block">
-                    <div className="section-title">分段预览</div>
-                    <div className="preview-meta">
-                      文件：{modalPreviewInfo.fileName || "-"} · 文档ID：{modalPreviewInfo.documentId || "-"}
+                    <div className="knowledge-preview-head">
+                      <div className="section-title">知识内容预览</div>
+                      <div className="preview-meta">
+                        文件：{modalPreviewInfo.fileName || "-"} · 文档ID：{modalPreviewInfo.documentId || "-"}
+                      </div>
                     </div>
-                    <div className="preview-scroll">
-                      <div className="segment-grid">
+                    <div className="preview-scroll knowledge-preview-scroll">
+                      <div className="knowledge-preview-section">
+                        <div className="knowledge-preview-section-head">
+                          <div className="section-title">分段预览</div>
+                          <div className="preview-meta">共 {modalPreviewInfo.segments.length} 个分段</div>
+                        </div>
+                      <div className="segment-grid preview-segment-grid">
                         {modalPreviewInfo.segments.map((s, i) => (
                           <div
                             key={`vs-${i}`}
-                            className="segment-block clickable"
+                            className="segment-block clickable preview-segment-card"
                             onClick={() => {
                               const segNo = s.segNo || (i + 1);
                               const full = modalPreviewInfo.fullSegments?.find((x) => Number(x.segNo) === Number(segNo));
@@ -1477,31 +1733,49 @@ function AdminView() {
                             tabIndex={0}
                           >
                             <div className="segment-number">{s.title || `分段 ${i + 1}`}</div>
-                            <div className="segment-content">{s.content}</div>
+                            <div className="segment-content segment-content-clamp preview-segment-text">{s.content}</div>
                           </div>
                         ))}
                       </div>
+                      </div>
                       {modalPreviewInfo.chunks?.length > 0 && (
-                        <>
-                          <div className="section-title" style={{ marginTop: 12 }}>分片预览</div>
-                          <div className="segment-grid">
-                            {modalPreviewInfo.chunks.map((s, i) => (
-                              <div
-                                key={`vc-${i}`}
-                                className="segment-block clickable"
-                                onClick={() => {
-                                  const full = modalPreviewInfo.fullChunks?.[i];
-                                  setSegmentDetailModal({ title: full?.title || s.title || `分片 ${i + 1}`, content: full?.content || s.content || "" });
-                                }}
-                                role="button"
-                                tabIndex={0}
-                              >
-                                <div className="segment-number">{s.title || `分片 ${i + 1}`}</div>
-                                <div className="segment-content">{s.content}</div>
-                              </div>
-                            ))}
+                        <div className="knowledge-preview-section">
+                          <div className="knowledge-preview-section-head">
+                            <div className="section-title">分片预览</div>
+                            <div className="preview-meta">
+                              {knowledgePreviewHasParentChildChunks
+                                ? `共 ${modalPreviewInfo.chunks.length} 条分片，父片 ${knowledgePreviewParentCount} 条，子片 ${knowledgePreviewChildCount} 条`
+                                : `共 ${modalPreviewInfo.chunks.length} 条分片`}
+                            </div>
                           </div>
-                        </>
+                          {knowledgePreviewHasParentChildChunks ? (
+                            <div className="chunk-preview-list">
+                              {renderParentChildPreviewGroups(
+                                knowledgePreviewChunkGroups,
+                                knowledgePreviewFullChunkGroups,
+                                "segment-block clickable preview-segment-card"
+                              )}
+                            </div>
+                          ) : (
+                            <div className="segment-grid preview-segment-grid">
+                              {modalPreviewInfo.chunks.map((s, i) => (
+                                <div
+                                  key={`vc-${i}`}
+                                  className="segment-block clickable preview-segment-card"
+                                  onClick={() => {
+                                    const full = modalPreviewInfo.fullChunks?.[i];
+                                    setSegmentDetailModal({ title: full?.title || s.title || `分片 ${i + 1}`, content: full?.content || s.content || "" });
+                                  }}
+                                  role="button"
+                                  tabIndex={0}
+                                >
+                                  <div className="segment-number">{s.title || `分片 ${i + 1}`}</div>
+                                  <div className="segment-content segment-content-clamp preview-segment-text">{s.content}</div>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
                       )}
                     </div>
                   </div>
@@ -1547,17 +1821,60 @@ function AdminView() {
                     </div>
                     <div className="chunk-form-grid">
                       <div className="chunk-form-item">
-                        <label>分片规则</label>
-                        <select value={chunkConfigForm.ruleType} onChange={(e) => setChunkConfigForm({ ...defaultChunkForm, ...chunkConfigForm, ruleType: e.target.value })}>
-                          {chunkStrategyOptions.map((item) => (
+                        <label>分片方式</label>
+                        <select
+                          value={chunkConfigForm.chunkingMode}
+                          onChange={(e) =>
+                            setChunkConfigForm({
+                              ...chunkConfigForm,
+                              chunkingMode: e.target.value,
+                              fileRetrievalMode: recommendFileRetrievalMode(e.target.value)
+                            })
+                          }
+                        >
+                          {chunkingModeOptions.map((item) => (
                             <option key={item.value} value={item.value}>{item.label}</option>
                           ))}
                         </select>
                         <span className="chunk-form-help">
-                          {(chunkStrategyOptions.find((item) => item.value === chunkConfigForm.ruleType) || chunkStrategyOptions[0]).desc}
+                          {(chunkingModeOptions.find((item) => item.value === chunkConfigForm.chunkingMode) || chunkingModeOptions[0]).desc}
                         </span>
                       </div>
-                      {(chunkFieldGroups[chunkConfigForm.ruleType] || []).map((field) => (
+                      <div className="chunk-form-item">
+                        <label>前索引方式</label>
+                        <select value={chunkConfigForm.frontIndexType} onChange={(e) => setChunkConfigForm({ ...chunkConfigForm, frontIndexType: e.target.value })}>
+                          {frontIndexOptions.map((item) => (
+                            <option key={item.value} value={item.value}>{item.label}</option>
+                          ))}
+                        </select>
+                        <span className="chunk-form-help">
+                          {(frontIndexOptions.find((item) => item.value === chunkConfigForm.frontIndexType) || frontIndexOptions[0]).desc}
+                        </span>
+                      </div>
+                      <div className="chunk-form-item">
+                        <label>文件管理检索</label>
+                        <select value={chunkConfigForm.fileRetrievalMode} onChange={(e) => setChunkConfigForm({ ...chunkConfigForm, fileRetrievalMode: e.target.value })}>
+                          {fileRetrievalModeOptions.map((item) => (
+                            <option key={item.value} value={item.value}>{item.label}</option>
+                          ))}
+                        </select>
+                        <span className="chunk-form-help">
+                          {(fileRetrievalModeOptions.find((item) => item.value === chunkConfigForm.fileRetrievalMode) || fileRetrievalModeOptions[0]).desc}
+                        </span>
+                      </div>
+                      {(chunkingFieldGroups[chunkConfigForm.chunkingMode] || []).map((field) => (
+                        <div key={field.key} className="chunk-form-item">
+                          <label>{field.label}</label>
+                          <input
+                            type={field.inputType || "number"}
+                            value={chunkConfigForm[field.key]}
+                            placeholder={field.placeholder || ""}
+                            onChange={(e) => setChunkConfigForm({ ...chunkConfigForm, [field.key]: e.target.value })}
+                          />
+                          <span className="chunk-form-help">{field.help}</span>
+                        </div>
+                      ))}
+                      {(frontIndexFieldGroups[chunkConfigForm.frontIndexType] || []).map((field) => (
                         <div key={field.key} className="chunk-form-item">
                           <label>{field.label}</label>
                           <input
@@ -1565,13 +1882,13 @@ function AdminView() {
                             value={chunkConfigForm[field.key]}
                             onChange={(e) => setChunkConfigForm({ ...chunkConfigForm, [field.key]: e.target.value })}
                           />
-                          <span className="chunk-form-help">{field.help}</span>
+                          <span className="chunk-form-help">{`${field.help} 该项不影响右侧分片预览，仅在后续前索引生成时生效。`}</span>
                         </div>
                       ))}
                       <div className="chunk-form-item chunk-form-note">
-                        <label>前索引说明</label>
+                        <label>配置说明</label>
                         <span className="chunk-form-help">
-                          分段服务于大文件管理，源块服务于原文持久化，当前这里配置的是前索引方式。发布后，消费队列会按所选策略把源块转换成摘要、子块、假设问题或元数据检索入口。
+                          分片方式服务于文件管理和原文定位，前索引方式服务于向量召回入口，文件管理检索用于命中后回到段落、章节或父块上下文。当前页面已经把三者拆开保存。
                         </span>
                       </div>
                     </div>
@@ -1588,17 +1905,25 @@ function AdminView() {
                   <section className="chunk-workbench-panel chunk-workbench-preview">
                     <div className="chunk-workbench-head">
                       <div className="section-title">分片预览</div>
-                      <p>{chunkPreviewBusy ? "正在根据完整文件重新生成分片..." : `当前展示 ${chunkPreviewList.length} 条，完整分片共 ${chunkPreviewTotal} 条`}</p>
+              <p>{chunkPreviewBusy
+                ? "正在根据完整文件重新生成分片..."
+                : chunkConfigForm.chunkingMode === "PARENT_CHILD"
+                  ? `当前预览共 ${chunkPreviewTotal} 条分片，父片 ${parentPreviewCount} 条，子片 ${childPreviewCount} 条`
+                  : `当前预览共 ${chunkPreviewTotal} 条分片`}</p>
                     </div>
                     <div className="chunk-preview-scroll">
                       {chunkPreviewList.length ? (
                         <div className="chunk-preview-list">
-                          {chunkPreviewList.map((item, idx) => (
-                            <div key={`cp-${idx}`} className="segment-block clickable" onClick={() => setSegmentDetailModal({ title: item.title || `分片 ${idx + 1}`, content: item.content || "" })} role="button" tabIndex={0}>
-                              <div className="segment-number">{item.title || `分片 ${idx + 1}`}</div>
-                              <div className="segment-content">{item.content}</div>
-                            </div>
-                          ))}
+                          {chunkConfigForm.chunkingMode === "PARENT_CHILD" ? (
+                            renderParentChildPreviewGroups(parentChildPreviewGroups, parentChildPreviewGroups, "segment-block clickable")
+                          ) : (
+                            chunkPreviewList.map((item, idx) => (
+                              <div key={`cp-${idx}`} className="segment-block clickable" onClick={() => setSegmentDetailModal({ title: item.title || `分片 ${idx + 1}`, content: item.content || "" })} role="button" tabIndex={0}>
+                                <div className="segment-number">{item.title || `分片 ${idx + 1}`}</div>
+                                <div className="segment-content">{item.content}</div>
+                              </div>
+                            ))
+                          )}
                         </div>
                       ) : (
                         <div className="sn-modal-skeleton">{chunkPreviewBusy ? "正在生成分片预览..." : "暂无分片预览"}</div>
@@ -1649,6 +1974,8 @@ function AdminView() {
             <div className="param-group">
               <div className="param-item"><label>编码</label><input value={strategyForm.strategyCode} disabled={Boolean(editingCode)} onChange={(e) => setStrategyForm({ ...strategyForm, strategyCode: e.target.value })} /></div>
               <div className="param-item"><label>名称</label><input value={strategyForm.name} onChange={(e) => setStrategyForm({ ...strategyForm, name: e.target.value })} /></div>
+              <div className="param-item"><label>检索方式</label><select value={strategyForm.retrievalMode} onChange={(e) => setStrategyForm({ ...strategyForm, retrievalMode: e.target.value })}>{retrievalModeOptions.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}</select></div>
+              <div className="param-item"><label>文件检索</label><select value={strategyForm.fileRetrievalMode} disabled={strategyForm.retrievalMode !== "FILE_MANAGER"} onChange={(e) => setStrategyForm({ ...strategyForm, fileRetrievalMode: e.target.value })}>{fileRetrievalModeOptions.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}</select></div>
               <div className="param-item"><label>scopeType</label><select value={strategyForm.scopeType} onChange={(e) => setStrategyForm({ ...strategyForm, scopeType: e.target.value })}><option value="GLOBAL">GLOBAL</option><option value="KNOWLEDGE_BASE">KNOWLEDGE_BASE</option><option value="DIRECTORY">DIRECTORY</option></select></div>
               <div className="param-item"><label>scopeId</label><input value={strategyForm.scopeId} onChange={(e) => setStrategyForm({ ...strategyForm, scopeId: e.target.value })} /></div>
               <div className="param-item"><label>recallTopK</label><input type="number" value={strategyForm.recallTopK} onChange={(e) => setStrategyForm({ ...strategyForm, recallTopK: e.target.value })} /></div>
@@ -1661,8 +1988,8 @@ function AdminView() {
               <button onClick={saveStrategy}>{editingCode ? "更新策略" : "创建策略"}</button>
               <button className="secondary" onClick={() => { setEditingCode(""); setStrategyForm(emptyStrategy); }}>重置</button>
             </div>
-            <table className="data-table" style={{ marginTop: 12 }}><thead><tr><th>编码</th><th>名称</th><th>作用域</th><th>参数</th><th>操作</th></tr></thead><tbody>
-              {strategies.map((s) => <tr key={s.strategyCode}><td>{s.strategyCode}</td><td>{s.name}</td><td>{s.scope}</td><td>K={s.recallTopK}/{s.candidateTopK} R={s.rerankTopN} T={s.similarityThreshold}</td><td className="row-actions"><button className="secondary" onClick={() => editStrategy(s)}>编辑</button><button className="secondary" onClick={() => removeStrategy(s)}>删除</button></td></tr>)}
+            <table className="data-table" style={{ marginTop: 12 }}><thead><tr><th>编码</th><th>名称</th><th>检索方式</th><th>作用域</th><th>参数</th><th>操作</th></tr></thead><tbody>
+              {strategies.map((s) => <tr key={s.strategyCode}><td>{s.strategyCode}</td><td>{s.name}</td><td>{retrievalModeOptions.find((item) => item.value === s.retrievalMode)?.label || s.retrievalMode || "-"}{s.retrievalMode === "FILE_MANAGER" ? ` / ${fileRetrievalModeOptions.find((item) => item.value === s.fileRetrievalMode)?.label || s.fileRetrievalMode || "-"}` : ""}</td><td>{s.scope}</td><td>K={s.recallTopK}/{s.candidateTopK} R={s.rerankTopN} T={s.similarityThreshold}</td><td className="row-actions"><button className="secondary" onClick={() => editStrategy(s)}>编辑</button><button className="secondary" onClick={() => removeStrategy(s)}>删除</button></td></tr>)}
             </tbody></table>
           </div>
         )}
@@ -1679,7 +2006,7 @@ function AdminView() {
         {sysSection === "publish" && (
           <div className="column">
             <h2>发布任务</h2>
-            {publishTasks.map((task) => <div key={task.taskId} className="list-card"><strong>{task.documentName}</strong><span>{task.status}</span><p>任务号: {task.taskId} / 版本: {task.version}</p></div>)}
+                  {publishTasks.map((task) => <div key={task.taskId} className="list-card"><strong>{task.documentName}</strong><span>{formatDocumentStatus(task.status)}</span><p>任务号: {task.taskId} / 版本: {task.version}</p></div>)}
           </div>
         )}
       </div>
