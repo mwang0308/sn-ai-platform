@@ -88,6 +88,12 @@ public class RagAgentService {
     private final int streamIdleTimeoutSeconds;
     private final int promptSourceLimit;
     private final int promptSourceChunkMaxLength;
+    private final int promptEvidenceSentenceLimit;
+    private final int promptEvidenceMaxLength;
+    private final int promptTotalEvidenceMaxLength;
+    private final boolean llmEvidenceOrganizerEnabled;
+    private final int llmEvidenceOrganizerMinSourceCount;
+    private final int llmEvidenceOrganizerMinTotalLength;
     private final boolean secondPassEnabled;
     private final double secondPassLowConfidenceThreshold;
     private final int secondPassMaxQueries;
@@ -105,6 +111,12 @@ public class RagAgentService {
             @Value("${sn.ai.rag.stream-idle-timeout-seconds:90}") int streamIdleTimeoutSeconds,
             @Value("${sn.ai.rag.prompt-source-limit:0}") int promptSourceLimit,
             @Value("${sn.ai.rag.prompt-source-chunk-max-length:0}") int promptSourceChunkMaxLength,
+            @Value("${sn.ai.rag.prompt-evidence-sentence-limit:4}") int promptEvidenceSentenceLimit,
+            @Value("${sn.ai.rag.prompt-evidence-max-length:420}") int promptEvidenceMaxLength,
+            @Value("${sn.ai.rag.prompt-total-evidence-max-length:2600}") int promptTotalEvidenceMaxLength,
+            @Value("${sn.ai.rag.llm-evidence-organizer-enabled:true}") boolean llmEvidenceOrganizerEnabled,
+            @Value("${sn.ai.rag.llm-evidence-organizer-min-source-count:3}") int llmEvidenceOrganizerMinSourceCount,
+            @Value("${sn.ai.rag.llm-evidence-organizer-min-total-length:1600}") int llmEvidenceOrganizerMinTotalLength,
             @Value("${sn.ai.rag.second-pass-enabled:true}") boolean secondPassEnabled,
             @Value("${sn.ai.rag.second-pass-low-confidence-threshold:0.45}") double secondPassLowConfidenceThreshold,
             @Value("${sn.ai.rag.second-pass-max-queries:4}") int secondPassMaxQueries,
@@ -121,6 +133,12 @@ public class RagAgentService {
         this.streamIdleTimeoutSeconds = Math.max(1, streamIdleTimeoutSeconds);
         this.promptSourceLimit = promptSourceLimit;
         this.promptSourceChunkMaxLength = promptSourceChunkMaxLength;
+        this.promptEvidenceSentenceLimit = Math.max(1, promptEvidenceSentenceLimit);
+        this.promptEvidenceMaxLength = Math.max(120, promptEvidenceMaxLength);
+        this.promptTotalEvidenceMaxLength = Math.max(this.promptEvidenceMaxLength, promptTotalEvidenceMaxLength);
+        this.llmEvidenceOrganizerEnabled = llmEvidenceOrganizerEnabled;
+        this.llmEvidenceOrganizerMinSourceCount = Math.max(1, llmEvidenceOrganizerMinSourceCount);
+        this.llmEvidenceOrganizerMinTotalLength = Math.max(400, llmEvidenceOrganizerMinTotalLength);
         this.secondPassEnabled = secondPassEnabled;
         this.secondPassLowConfidenceThreshold = clamp01(secondPassLowConfidenceThreshold);
         this.secondPassMaxQueries = Math.max(1, secondPassMaxQueries);
@@ -132,14 +150,15 @@ public class RagAgentService {
     }
 
     public RagAnswerResponse answer(RagAnswerRequest request) {
-        AnswerContext context = prepareAnswerContext(request);
+        AnswerContext context = prepareAnswerContext(request, null);
         String answer = generateAnswer(context.question(), context.sources());
-        log.info("[RagAgent] 问答完成 sessionId={} needHuman={} confidence={} sourcesCount={} answer={}",
-                request.sessionId(),
-                context.needHuman(),
-                context.confidence(),
-                context.sources().size(),
-                safeTrim(answer, 240));
+        logPhaseInfo("FINAL", "sync-answer-finished",
+                "sessionId", request.sessionId(),
+                "knowledgeBaseId", request.knowledgeBaseId(),
+                "needHuman", context.needHuman(),
+                "confidence", context.confidence(),
+                "sourcesCount", context.sources().size(),
+                "answerPreview", safeTrim(answer, 240));
         return new RagAnswerResponse(
                 answer,
                 context.sources(),
@@ -150,7 +169,17 @@ public class RagAgentService {
     }
 
     public void streamAnswer(RagAnswerRequest request, Consumer<RagStreamEvent> eventConsumer, Runnable completionCallback) {
-        AnswerContext context = prepareAnswerContext(request);
+        AnswerContext context = prepareAnswerContext(request, message -> emit(eventConsumer, new RagStreamEvent(
+                "status",
+                request.sessionId(),
+                request.knowledgeBaseId(),
+                message,
+                null,
+                null,
+                null,
+                null,
+                null
+        )));
         emit(eventConsumer, new RagStreamEvent(
                 "status",
                 request.sessionId(),
@@ -204,7 +233,17 @@ public class RagAgentService {
             AnswerContext context,
             Consumer<RagStreamEvent> eventConsumer
     ) {
-        PromptBundle prompts = buildPromptBundle(context.question(), context.sources());
+        PromptBundle prompts = buildPromptBundle(context.question(), context.sources(), message -> emit(eventConsumer, new RagStreamEvent(
+                "status",
+                request.sessionId(),
+                request.knowledgeBaseId(),
+                message,
+                null,
+                null,
+                null,
+                null,
+                null
+        )));
         StringBuilder answer = new StringBuilder();
         AtomicBoolean firstChunkReceived = new AtomicBoolean(false);
         try {
@@ -249,8 +288,10 @@ public class RagAgentService {
                 return answer.toString().trim();
             }
         } catch (Exception ex) {
-            log.warn("[RagAgent] 流式生成失败，回退普通生成 error={} idleTimeoutSeconds={} question={}",
-                    ex.getMessage(), streamIdleTimeoutSeconds, safeTrim(context.question(), 160));
+            logPhaseWarn("GEN", "stream-answer-failed-fallback-template",
+                    "error", ex.getMessage(),
+                    "idleTimeoutSeconds", streamIdleTimeoutSeconds,
+                    "question", safeTrim(context.question(), 160));
             emit(eventConsumer, new RagStreamEvent(
                     "status",
                     request.sessionId(),
@@ -280,45 +321,78 @@ public class RagAgentService {
         return fallbackAnswer;
     }
 
-    private AnswerContext prepareAnswerContext(RagAnswerRequest request) {
+    private AnswerContext prepareAnswerContext(RagAnswerRequest request, Consumer<String> progressConsumer) {
         String question = request.question().trim();
         boolean shouldSearchKb = StringUtils.hasText(request.knowledgeBaseId());
         KnowledgeSearchProfile profile = shouldSearchKb
                 ? knowledgeRuleProfileClient.resolveProfile(request.knowledgeBaseId())
                 : KnowledgeSearchProfile.defaultProfile(request.knowledgeBaseId());
 
-        log.info("[RagAgent] 开始问答 sessionId={} userId={} knowledgeBaseId={} question={} vectorStoreEnabled={} frontIndexType={} topK={} candidateK={}",
-                request.sessionId(),
-                request.userId(),
-                request.knowledgeBaseId(),
-                safeTrim(question, 200),
-                vectorStore.isPresent(),
-                profile.frontIndexType(),
-                profile.topK(),
-                profile.candidateK());
-        log.info("[RagAgent] 检索策略确定 sessionId={} shouldSearchKb={} mixedRuleTypes={} fileRetrievalMode={} chunkConfig={}",
-                request.sessionId(), shouldSearchKb, profile.mixedRuleTypes(), profile.fileRetrievalMode(), profile.chunkConfig());
+        logPhaseInfo("REQ", "rag-request-start",
+                "sessionId", request.sessionId(),
+                "userId", request.userId(),
+                "knowledgeBaseId", request.knowledgeBaseId(),
+                "question", safeTrim(question, 200),
+                "vectorStoreEnabled", vectorStore.isPresent(),
+                "frontIndexType", profile.frontIndexType(),
+                "topK", profile.topK(),
+                "candidateK", profile.candidateK());
+        logPhaseInfo("PLAN", "retrieval-profile-ready",
+                "sessionId", request.sessionId(),
+                "shouldSearchKb", shouldSearchKb,
+                "mixedRuleTypes", profile.mixedRuleTypes(),
+                "fileRetrievalMode", profile.fileRetrievalMode(),
+                "chunkConfig", profile.chunkConfig());
 
+        if (shouldSearchKb) {
+            if (profile.mixedRuleTypes()) {
+                emitProgress(progressConsumer, "步骤 1/6：准备按混合前索引规则执行首轮召回...");
+            } else if (StringUtils.hasText(profile.frontIndexType())) {
+                emitProgress(progressConsumer, "步骤 1/6：准备按 " + profile.frontIndexType() + " 规则执行首轮召回...");
+            } else {
+                emitProgress(progressConsumer, "步骤 1/6：准备执行首轮向量召回...");
+            }
+        }
         List<Document> retrieved = shouldSearchKb ? similaritySearchWithTimeout(question, request.sessionId(), profile) : List.of();
+        if (shouldSearchKb) {
+            emitProgress(progressConsumer, "步骤 2/6：首轮召回完成，命中 " + retrieved.size() + " 条候选。");
+        }
         boolean secondPassUsed = false;
         Double bestScore = bestScore(retrieved);
         if (shouldTriggerSecondPass(shouldSearchKb, retrieved, bestScore)) {
-            List<Document> secondPassDocs = secondPassRetrieve(question, request.sessionId(), profile);
+            emitProgress(progressConsumer, "步骤 3/6：首轮结果不足，开始执行问题改写与二次召回...");
+            List<Document> secondPassDocs = secondPassRetrieve(question, request.sessionId(), profile, progressConsumer);
             if (!secondPassDocs.isEmpty()) {
                 retrieved = secondPassDocs;
                 bestScore = bestScore(retrieved);
                 secondPassUsed = true;
+                emitProgress(progressConsumer, "步骤 4/6：二次召回完成，融合后保留 " + retrieved.size() + " 条候选。");
+            } else {
+                emitProgress(progressConsumer, "步骤 4/6：二次召回未补充到有效候选，继续使用现有结果。");
             }
+        } else if (shouldSearchKb) {
+            emitProgress(progressConsumer, "步骤 3/6：首轮召回质量可用，跳过二次召回。");
         }
         Map<String, String> parentChunkTextMap = loadParentChunkTextMap(retrieved);
         List<RagSource> sources = buildSources(retrieved, parentChunkTextMap);
+        if (shouldSearchKb) {
+            emitProgress(progressConsumer, "步骤 5/6：知识片段整理完成，生成可供回答的溯源来源 " + sources.size() + " 条。");
+        }
         boolean looksLikeComplaint = containsAny(question, "投诉", "不满", "生气", "急", "马上", "立刻", "紧急");
         boolean kbLowConfidence = shouldSearchKb && !retrieved.isEmpty() && bestScore != null && bestScore < 0.40;
         boolean needHuman = looksLikeComplaint;
         double confidence = bestScore != null ? clamp01(bestScore) : (shouldSearchKb ? (kbLowConfidence ? 0.45 : 0.55) : 0.68);
 
-        log.info("[RagAgent] 检索完成 sessionId={} retrievedCount={} bestScore={} frontIndexType={}",
-                request.sessionId(), retrieved.size(), bestScore, profile.frontIndexType());
+        logPhaseInfo("RECALL", "retrieval-finished",
+                "sessionId", request.sessionId(),
+                "retrievedCount", retrieved.size(),
+                "sourcesCount", sources.size(),
+                "bestScore", bestScore,
+                "secondPassUsed", secondPassUsed,
+                "frontIndexType", profile.frontIndexType());
+        if (shouldSearchKb) {
+            emitProgress(progressConsumer, "步骤 6/6：检索阶段结束，准备整理证据并生成回答。");
+        }
 
         String searchingMessage;
         if (!shouldSearchKb) {
@@ -390,22 +464,29 @@ public class RagAgentService {
             });
             return future.get(vectorSearchTimeoutSeconds, TimeUnit.SECONDS);
         } catch (TimeoutException ex) {
-            log.warn("[RagAgent] 向量检索超时，已降级为空结果 sessionId={} timeoutSeconds={} question={}",
-                    sessionId, vectorSearchTimeoutSeconds, safeTrim(question, 160));
+            logPhaseWarn("RECALL", "vector-search-timeout-empty-fallback",
+                    "sessionId", sessionId,
+                    "timeoutSeconds", vectorSearchTimeoutSeconds,
+                    "query", safeTrim(question, 160));
             return List.of();
         } catch (ExecutionException ex) {
             Throwable cause = ex.getCause() == null ? ex : ex.getCause();
-            log.warn("[RagAgent] 向量检索失败，已降级为空结果 sessionId={} error={} question={}",
-                    sessionId, cause.getMessage(), safeTrim(question, 160));
+            logPhaseWarn("RECALL", "vector-search-execution-failed-empty-fallback",
+                    "sessionId", sessionId,
+                    "error", cause.getMessage(),
+                    "query", safeTrim(question, 160));
             return List.of();
         } catch (InterruptedException ex) {
             Thread.currentThread().interrupt();
-            log.warn("[RagAgent] 向量检索被中断，已降级为空结果 sessionId={} question={}",
-                    sessionId, safeTrim(question, 160));
+            logPhaseWarn("RECALL", "vector-search-interrupted-empty-fallback",
+                    "sessionId", sessionId,
+                    "query", safeTrim(question, 160));
             return List.of();
         } catch (Exception ex) {
-            log.warn("[RagAgent] 向量检索异常，已降级为空结果 sessionId={} error={} question={}",
-                    sessionId, ex.getMessage(), safeTrim(question, 160));
+            logPhaseWarn("RECALL", "vector-search-unexpected-error-empty-fallback",
+                    "sessionId", sessionId,
+                    "error", ex.getMessage(),
+                    "query", safeTrim(question, 160));
             return List.of();
         }
     }
@@ -440,9 +521,10 @@ public class RagAgentService {
         return bestScore != null && bestScore < secondPassLowConfidenceThreshold;
     }
 
-    private List<Document> secondPassRetrieve(String question, String sessionId, KnowledgeSearchProfile profile) {
-        List<String> expandedQueries = buildExpandedQueries(question);
+    private List<Document> secondPassRetrieve(String question, String sessionId, KnowledgeSearchProfile profile, Consumer<String> progressConsumer) {
+        List<String> expandedQueries = buildExpandedQueries(question, progressConsumer);
         if (expandedQueries.isEmpty()) {
+            emitProgress(progressConsumer, "问题改写未生成有效检索问题，跳过二次召回。");
             return List.of();
         }
         int boostedTopK = Math.clamp(Math.max(profile.topK() * 2, 6), profile.topK(), 12);
@@ -450,10 +532,18 @@ public class RagAgentService {
         Map<String, RankedDocument> fused = new LinkedHashMap<>();
         for (int queryIndex = 0; queryIndex < expandedQueries.size(); queryIndex++) {
             String query = expandedQueries.get(queryIndex);
+            emitProgress(progressConsumer, "按第 " + (queryIndex + 1) + " 个改写问题召回：" + safeTrim(query, 80));
             List<Document> rawDocs = similaritySearchWithTimeout(query, sessionId, profile, boostedTopK, boostedCandidateK);
             List<Document> docs = deduplicateRetrievedDocuments(rawDocs, profile);
-            log.info("[RagAgent] 二次召回检索 sessionId={} queryIndex={} query={} rawHits={} dedupHits={}",
-                    sessionId, queryIndex + 1, safeTrim(query, 120), rawDocs.size(), docs.size());
+            logPhaseInfo("RECALL-2", "expanded-query-recalled",
+                    "sessionId", sessionId,
+                    "queryIndex", queryIndex + 1,
+                    "query", safeTrim(query, 120),
+                    "rawHits", rawDocs.size(),
+                    "dedupHits", docs.size(),
+                    "boostedTopK", boostedTopK,
+                    "boostedCandidateK", boostedCandidateK);
+            emitProgress(progressConsumer, "第 " + (queryIndex + 1) + " 个问题召回完成：原始命中 " + rawDocs.size() + " 条，去重后 " + docs.size() + " 条。");
             for (int rank = 0; rank < docs.size(); rank++) {
                 final int currentRank = rank;
                 Document doc = docs.get(rank);
@@ -461,6 +551,7 @@ public class RagAgentService {
                 fused.compute(key, (ignored, existing) -> mergeRankedDocument(existing, doc, currentRank));
             }
         }
+        emitProgress(progressConsumer, "正在融合多问题召回结果并按相关度重排...");
         List<Document> docs = fused.values().stream()
                 .sorted(Comparator.comparing(RankedDocument::fusedScore).reversed()
                         .thenComparing(item -> item.bestVectorScore() == null ? Double.NEGATIVE_INFINITY : item.bestVectorScore(),
@@ -468,6 +559,7 @@ public class RagAgentService {
                 .limit(profile.topK())
                 .map(RankedDocument::document)
                 .toList();
+        emitProgress(progressConsumer, "多问题召回融合完成，进入最终去重。");
         return deduplicateRetrievedDocuments(docs, profile);
     }
 
@@ -536,11 +628,12 @@ public class RagAgentService {
         return Math.max(left, right);
     }
 
-    private List<String> buildExpandedQueries(String question) {
-        List<String> llmQueries = rewriteQueriesByLlm(question);
+    private List<String> buildExpandedQueries(String question, Consumer<String> progressConsumer) {
+        List<String> llmQueries = rewriteQueriesByLlm(question, progressConsumer);
         if (!llmQueries.isEmpty()) {
             return llmQueries;
         }
+        emitProgress(progressConsumer, "问题改写模型未返回有效结果，回退规则改写。");
         return buildExpandedQueriesByRule(question);
     }
 
@@ -576,10 +669,11 @@ public class RagAgentService {
                 .toList();
     }
 
-    private List<String> rewriteQueriesByLlm(String question) {
+    private List<String> rewriteQueriesByLlm(String question, Consumer<String> progressConsumer) {
         if (!llmQueryRewriteEnabled || !StringUtils.hasText(question)) {
             return List.of();
         }
+        emitProgress(progressConsumer, "正在调用模型生成二次召回问题...");
         String systemPrompt = """
                 你是企业知识库检索改写器。
                 任务：把用户问题改写成更适合知识库检索的查询短语。
@@ -600,11 +694,15 @@ public class RagAgentService {
             String raw = callModelWithTimeout(systemPrompt, userPrompt);
             List<String> parsed = parseRewriteQueries(raw);
             if (!parsed.isEmpty()) {
+                emitProgress(progressConsumer, "问题改写完成，生成 " + parsed.size() + " 个检索问题。");
                 return parsed;
             }
+            emitProgress(progressConsumer, "问题改写结果为空，准备回退规则改写。");
         } catch (Exception ex) {
-            log.warn("[RagAgent] LLM query rewrite 失败，回退规则改写 error={} question={}",
-                    ex.getMessage(), safeTrim(question, 160));
+            logPhaseWarn("REWRITE", "llm-query-rewrite-failed-rule-fallback",
+                    "error", ex.getMessage(),
+                    "question", safeTrim(question, 160));
+            emitProgress(progressConsumer, "问题改写失败，准备回退规则改写。");
         }
         return List.of();
     }
@@ -847,14 +945,16 @@ public class RagAgentService {
     }
 
     private String generateAnswer(String question, List<RagSource> sources) {
-        PromptBundle prompts = buildPromptBundle(question, sources);
+        PromptBundle prompts = buildPromptBundle(question, sources, null);
         try {
             String answer = callModelWithTimeout(prompts.systemPrompt(), prompts.userPrompt());
             if (StringUtils.hasText(answer)) {
                 return answer.trim();
             }
         } catch (Exception ex) {
-            log.warn("[RagAgent] 大模型生成失败，回退模板回答 error={} question={}", ex.getMessage(), safeTrim(question, 160));
+            logPhaseWarn("GEN", "llm-answer-failed-template-fallback",
+                    "error", ex.getMessage(),
+                    "question", safeTrim(question, 160));
         }
         return buildTemplateFallback(question, sources);
     }
@@ -871,7 +971,7 @@ public class RagAgentService {
         }
     }
 
-    private PromptBundle buildPromptBundle(String question, List<RagSource> sources) {
+    private PromptBundle buildPromptBundle(String question, List<RagSource> sources, Consumer<String> progressConsumer) {
         String systemPrompt;
         String userPrompt;
         if (sources == null || sources.isEmpty()) {
@@ -886,25 +986,201 @@ public class RagAgentService {
                     """;
             userPrompt = "用户问题：\n" + question;
         } else {
-            String kbContext = limitSourcesForPrompt(sources).stream()
-                    .map(source -> {
-                        String sourceName = StringUtils.hasText(source.sourceName()) ? source.sourceName() : "未命名知识片段";
-                        return "来源：" + sourceName + "\n内容：" + trimForPrompt(source.chunkText());
-                    })
-                    .collect(Collectors.joining("\n\n"));
+            String kbContext = buildPromptEvidenceContext(question, sources, progressConsumer);
             systemPrompt = """
                     你是企业智能客服助手。
-                    请优先基于提供的知识库片段回答，不要脱离上下文臆造企业内部规则。
+                    请优先基于提供的知识库证据回答，不要脱离上下文臆造企业内部规则。
                     要求：
                     1. 用中文简洁回答。
-                    2. 如果知识片段足够，直接给出明确答案。
-                    3. 如果知识片段不足以支持确定结论，要明确说明依据不足，再给出谨慎建议。
+                    2. 如果知识证据足够，直接给出明确答案。
+                    3. 如果知识证据不足以支持确定结论，要明确说明依据不足，再给出谨慎建议。
                     4. 不要编造不存在的制度、金额、联系人或系统地址。
                     5. 优先使用自然语言段落或编号列表回答，不要输出 Markdown 表格，不要输出 HTML 标签。
+                    6. 优先综合证据结论，不要逐字复述整段原文。
                     """;
-            userPrompt = "用户问题：\n" + question + "\n\n知识库片段：\n" + kbContext;
+            userPrompt = "用户问题：\n" + question + "\n\n知识库证据：\n" + kbContext;
         }
         return new PromptBundle(systemPrompt, userPrompt);
+    }
+
+    private String buildPromptEvidenceContext(String question, List<RagSource> sources, Consumer<String> progressConsumer) {
+        List<RagSource> promptSources = limitSourcesForPrompt(sources);
+        if (promptSources.isEmpty()) {
+            return "";
+        }
+        String llmOrganized = organizePromptEvidenceByLlm(question, promptSources, progressConsumer);
+        if (StringUtils.hasText(llmOrganized)) {
+            return llmOrganized;
+        }
+        emitProgress(progressConsumer, "正在压缩知识证据，准备生成回答...");
+        List<String> evidenceBlocks = new ArrayList<>();
+        int totalLength = 0;
+        for (int i = 0; i < promptSources.size(); i++) {
+            RagSource source = promptSources.get(i);
+            String evidence = compressSourceForPrompt(question, source.chunkText());
+            if (!StringUtils.hasText(evidence)) {
+                continue;
+            }
+            StringBuilder block = new StringBuilder()
+                    .append("[证据").append(evidenceBlocks.size() + 1).append("]\n")
+                    .append("来源：").append(StringUtils.hasText(source.sourceName()) ? source.sourceName() : "未命名知识片段");
+            if (source.pageNo() != null) {
+                block.append("（页码 ").append(source.pageNo()).append("）");
+            }
+            block.append("\n相关内容：\n").append(evidence);
+            String text = block.toString();
+            if (!evidenceBlocks.isEmpty() && totalLength + text.length() > promptTotalEvidenceMaxLength) {
+                break;
+            }
+            evidenceBlocks.add(text);
+            totalLength += text.length();
+            if (totalLength >= promptTotalEvidenceMaxLength) {
+                break;
+            }
+        }
+        return evidenceBlocks.isEmpty()
+                ? "（未提取到有效证据，请谨慎回答）"
+                : String.join("\n\n", evidenceBlocks);
+    }
+
+    private String organizePromptEvidenceByLlm(String question, List<RagSource> promptSources, Consumer<String> progressConsumer) {
+        if (!shouldUseLlmEvidenceOrganizer(promptSources)) {
+            return null;
+        }
+        try {
+            int totalLength = promptSources.stream()
+                    .map(RagSource::chunkText)
+                    .filter(StringUtils::hasText)
+                    .mapToInt(String::length)
+                    .sum();
+            logPhaseInfo("EVIDENCE", "llm-evidence-organizer-start",
+                    "sources", promptSources.size(),
+                    "totalLength", totalLength,
+                    "question", safeTrim(question, 160));
+            emitProgress(progressConsumer, "正在调用模型整理知识证据...");
+            String systemPrompt = """
+                    你是知识库证据整理器。
+                    你的任务不是回答问题，而是从候选知识片段中抽取与用户问题直接相关的关键证据。
+                    规则：
+                    1. 只保留和问题直接相关的证据。
+                    2. 每个来源最多提取 4 到 6 条短证据。
+                    3. 证据尽量忠于原文，可以做极轻微压缩，但不要改写原意。
+                    4. 不要输出结论，不要解释，不要回答问题。
+                    5. 返回严格 JSON，格式为：
+                       {"evidences":[{"sourceIndex":1,"bullets":["证据1","证据2"]}]}
+                    6. 如果某个来源与问题无关，不要输出它。
+                    """;
+            String userPrompt = "用户问题：\n" + question + "\n\n候选来源：\n" + buildEvidenceOrganizerInput(promptSources);
+            logPhaseInfo("EVIDENCE", "证据整理请求已发出",
+                    "来源数", promptSources.size(),
+                    "用户提示词长度", userPrompt.length(),
+                    "问题", safeTrim(question, 160));
+            String raw = callModelWithTimeout(systemPrompt, userPrompt);
+            logPhaseInfo("EVIDENCE", "证据整理模型已返回",
+                    "原始返回长度", raw == null ? 0 : raw.length(),
+                    "原始返回预览", safeTrim(raw, 200),
+                    "问题", safeTrim(question, 160));
+            String json = extractJsonObject(raw);
+            JsonNode root = objectMapper.readTree(json);
+            JsonNode evidences = root.path("evidences");
+            logPhaseInfo("EVIDENCE", "证据整理结果已解析",
+                    "证据节点数量", evidences.isArray() ? evidences.size() : 0,
+                    "问题", safeTrim(question, 160));
+            if (!evidences.isArray() || evidences.isEmpty()) {
+                logPhaseInfo("EVIDENCE", "llm-evidence-organizer-empty-rule-fallback",
+                        "sources", promptSources.size(),
+                        "question", safeTrim(question, 160));
+                emitProgress(progressConsumer, "证据整理未返回有效结果，回退规则压缩...");
+                return null;
+            }
+            List<String> blocks = new ArrayList<>();
+            int outputLength = 0;
+            for (JsonNode evidenceNode : evidences) {
+                int sourceIndex = evidenceNode.path("sourceIndex").asInt(-1);
+                if (sourceIndex < 1 || sourceIndex > promptSources.size()) {
+                    continue;
+                }
+                RagSource source = promptSources.get(sourceIndex - 1);
+                JsonNode bullets = evidenceNode.path("bullets");
+                if (!bullets.isArray() || bullets.isEmpty()) {
+                    continue;
+                }
+                List<String> lines = new ArrayList<>();
+                for (JsonNode bullet : bullets) {
+                    String text = normalizeSpaces(bullet.asText(""));
+                    if (!StringUtils.hasText(text)) {
+                        continue;
+                    }
+                    lines.add("- " + safeTrim(text, promptEvidenceMaxLength));
+                    if (lines.size() >= promptEvidenceSentenceLimit) {
+                        break;
+                    }
+                }
+                if (lines.isEmpty()) {
+                    continue;
+                }
+                StringBuilder block = new StringBuilder()
+                        .append("[证据").append(blocks.size() + 1).append("]\n")
+                        .append("来源：").append(StringUtils.hasText(source.sourceName()) ? source.sourceName() : "未命名知识片段");
+                if (source.pageNo() != null) {
+                    block.append("（页码 ").append(source.pageNo()).append("）");
+                }
+                block.append("\n相关内容：\n").append(String.join("\n", lines));
+                String text = block.toString();
+                if (!blocks.isEmpty() && outputLength + text.length() > promptTotalEvidenceMaxLength) {
+                    break;
+                }
+                blocks.add(text);
+                outputLength += text.length();
+                if (outputLength >= promptTotalEvidenceMaxLength) {
+                    break;
+                }
+            }
+            if (!blocks.isEmpty()) {
+                logPhaseInfo("EVIDENCE", "llm-evidence-organizer-finished",
+                        "sources", promptSources.size(),
+                        "outputBlocks", blocks.size(),
+                        "outputLength", outputLength,
+                        "question", safeTrim(question, 160));
+                emitProgress(progressConsumer, "知识证据整理完成，开始生成回答...");
+                return String.join("\n\n", blocks);
+            }
+        } catch (Exception ex) {
+            logPhaseWarn("EVIDENCE", "llm-evidence-organizer-failed-rule-fallback",
+                    "error", ex.getMessage(),
+                    "question", safeTrim(question, 160));
+            emitProgress(progressConsumer, "证据整理失败，回退规则压缩...");
+        }
+        return null;
+    }
+
+    private boolean shouldUseLlmEvidenceOrganizer(List<RagSource> promptSources) {
+        if (!llmEvidenceOrganizerEnabled || promptSources == null || promptSources.isEmpty()) {
+            return false;
+        }
+        if (promptSources.size() < llmEvidenceOrganizerMinSourceCount) {
+            return false;
+        }
+        int totalLength = promptSources.stream()
+                .map(RagSource::chunkText)
+                .filter(StringUtils::hasText)
+                .mapToInt(String::length)
+                .sum();
+        return totalLength >= llmEvidenceOrganizerMinTotalLength;
+    }
+
+    private String buildEvidenceOrganizerInput(List<RagSource> promptSources) {
+        List<String> lines = new ArrayList<>();
+        int sourceTextLimit = promptSourceChunkMaxLength > 0
+                ? Math.max(promptSourceChunkMaxLength, promptEvidenceMaxLength)
+                : Math.max(promptEvidenceMaxLength * 3, 1200);
+        for (int i = 0; i < promptSources.size(); i++) {
+            RagSource source = promptSources.get(i);
+            lines.add("[" + (i + 1) + "] 来源：" + (StringUtils.hasText(source.sourceName()) ? source.sourceName() : "未命名知识片段"));
+            lines.add(trimForPrompt(safeTrim(source.chunkText(), sourceTextLimit)));
+            lines.add("");
+        }
+        return String.join("\n", lines);
     }
 
     private List<RagSource> limitSourcesForPrompt(List<RagSource> sources) {
@@ -922,6 +1198,161 @@ public class RagAgentService {
             return text == null ? "" : text.trim();
         }
         return safeTrim(text, promptSourceChunkMaxLength);
+    }
+
+    private String compressSourceForPrompt(String question, String chunkText) {
+        String sourceText = trimForPrompt(chunkText);
+        if (!StringUtils.hasText(sourceText)) {
+            return "";
+        }
+        List<String> sentences = splitIntoSentences(sourceText);
+        if (sentences.isEmpty()) {
+            return "- " + safeTrim(sourceText, promptEvidenceMaxLength);
+        }
+        List<String> queryTerms = buildQueryTerms(question);
+        List<Integer> selectedIndexes = selectRelevantSentenceIndexes(question, queryTerms, sentences);
+        StringBuilder out = new StringBuilder();
+        int used = 0;
+        for (Integer index : selectedIndexes) {
+            if (index == null || index < 0 || index >= sentences.size()) {
+                continue;
+            }
+            String sentence = sentences.get(index).trim();
+            if (!StringUtils.hasText(sentence)) {
+                continue;
+            }
+            String bullet = "- " + sentence;
+            int nextLength = used + bullet.length() + (out.isEmpty() ? 0 : 1);
+            if (nextLength > promptEvidenceMaxLength && !out.isEmpty()) {
+                break;
+            }
+            if (!out.isEmpty()) {
+                out.append('\n');
+            }
+            if (nextLength > promptEvidenceMaxLength) {
+                out.append("- ").append(safeTrim(sentence, Math.max(40, promptEvidenceMaxLength - used - 2)));
+                break;
+            }
+            out.append(bullet);
+            used = out.length();
+        }
+        if (out.isEmpty()) {
+            return "- " + safeTrim(sourceText, promptEvidenceMaxLength);
+        }
+        return out.toString();
+    }
+
+    private List<Integer> selectRelevantSentenceIndexes(String question, List<String> queryTerms, List<String> sentences) {
+        List<SentenceScore> scored = new ArrayList<>();
+        for (int i = 0; i < sentences.size(); i++) {
+            String sentence = sentences.get(i);
+            int score = scoreSentence(question, queryTerms, sentence);
+            if (score > 0) {
+                scored.add(new SentenceScore(i, score));
+            }
+        }
+        if (scored.isEmpty()) {
+            int limit = Math.min(promptEvidenceSentenceLimit, sentences.size());
+            List<Integer> fallback = new ArrayList<>(limit);
+            for (int i = 0; i < limit; i++) {
+                fallback.add(i);
+            }
+            return fallback;
+        }
+        scored.sort(Comparator
+                .comparingInt(SentenceScore::score).reversed()
+                .thenComparingInt(SentenceScore::index));
+        LinkedHashSet<Integer> selected = new LinkedHashSet<>();
+        for (SentenceScore item : scored) {
+            if (selected.size() >= promptEvidenceSentenceLimit) {
+                break;
+            }
+            selected.add(item.index());
+        }
+        return selected.stream().sorted().toList();
+    }
+
+    private int scoreSentence(String question, List<String> queryTerms, String sentence) {
+        if (!StringUtils.hasText(sentence)) {
+            return 0;
+        }
+        String normalizedSentence = normalizeForMatch(sentence);
+        String normalizedQuestion = normalizeForMatch(question);
+        int score = 0;
+        if (StringUtils.hasText(normalizedQuestion) && normalizedSentence.contains(normalizedQuestion)) {
+            score += 8;
+        }
+        for (String term : queryTerms) {
+            if (!StringUtils.hasText(term)) {
+                continue;
+            }
+            if (normalizedSentence.contains(term)) {
+                score += term.length() >= 4 ? 4 : 2;
+            }
+        }
+        return score;
+    }
+
+    private List<String> buildQueryTerms(String question) {
+        String normalized = normalizeForMatch(question);
+        if (!StringUtils.hasText(normalized)) {
+            return List.of();
+        }
+        LinkedHashSet<String> terms = new LinkedHashSet<>();
+        if (normalized.length() >= 2) {
+            terms.add(normalized);
+        }
+        String[] parts = normalized.split("[\\s,，。！？；;：、】【（）()《》“”‘’、]+");
+        for (String part : parts) {
+            String value = part == null ? "" : part.trim();
+            if (!StringUtils.hasText(value)) {
+                continue;
+            }
+            if (QUERY_STOP_TERMS.contains(value)) {
+                continue;
+            }
+            if (value.length() >= 2) {
+                terms.add(value);
+            }
+        }
+        return terms.stream().limit(8).toList();
+    }
+
+    private List<String> splitIntoSentences(String text) {
+        if (!StringUtils.hasText(text)) {
+            return List.of();
+        }
+        List<String> sentences = new ArrayList<>();
+        String[] parts = text.replace("\r\n", "\n").split("(?<=[。！？；!?;\\n])");
+        for (String part : parts) {
+            String sentence = part == null ? "" : part.trim();
+            if (StringUtils.hasText(sentence)) {
+                sentences.add(sentence);
+            }
+        }
+        return sentences;
+    }
+
+    private String normalizeForMatch(String text) {
+        if (!StringUtils.hasText(text)) {
+            return "";
+        }
+        String value = text;
+        for (String prefix : QUERY_PREFIX_PATTERNS) {
+            if (value.startsWith(prefix)) {
+                value = value.substring(prefix.length()).trim();
+            }
+        }
+        for (String suffix : QUERY_SUFFIX_PATTERNS) {
+            if (value.endsWith(suffix)) {
+                value = value.substring(0, value.length() - suffix.length()).trim();
+            }
+        }
+        return value.replaceAll("[\\r\\n\\t]+", " ")
+                .replaceAll("\\s+", " ")
+                .replaceAll("[`'\"“”‘’<>【】\\[\\]|]+", "")
+                .trim()
+                .toLowerCase();
     }
 
     private String buildTemplateFallback(String question, List<RagSource> sources) {
@@ -977,6 +1408,115 @@ public class RagAgentService {
             }
         }
         return chunks.isEmpty() ? List.of(answer) : chunks;
+    }
+
+    private static void emitProgress(Consumer<String> progressConsumer, String message) {
+        if (progressConsumer != null && StringUtils.hasText(message)) {
+            progressConsumer.accept(message);
+        }
+    }
+
+    private static void logPhaseInfo(String phase, String event, Object... kvPairs) {
+        log.info(buildPhaseLog(phase, event, kvPairs));
+    }
+
+    private static void logPhaseWarn(String phase, String event, Object... kvPairs) {
+        log.warn(buildPhaseLog(phase, event, kvPairs));
+    }
+
+    private static String buildPhaseLog(String phase, String event, Object... kvPairs) {
+        StringBuilder out = new StringBuilder("[RagAgent][")
+                .append(toPhaseLabel(phase))
+                .append("] ")
+                .append(toEventLabel(event));
+        if (kvPairs != null && kvPairs.length > 0) {
+            for (int i = 0; i + 1 < kvPairs.length; i += 2) {
+                Object key = kvPairs[i];
+                Object value = kvPairs[i + 1];
+                out.append(' ')
+                        .append(toFieldLabel(key == null ? null : String.valueOf(key)))
+                        .append('=')
+                        .append(value == null ? "null" : value);
+            }
+        }
+        return out.toString();
+    }
+
+    private static String toPhaseLabel(String phase) {
+        return switch (phase) {
+            case "REQ" -> "请求";
+            case "PLAN" -> "计划";
+            case "RECALL" -> "召回";
+            case "RECALL-2" -> "二次召回";
+            case "REWRITE" -> "问题改写";
+            case "EVIDENCE" -> "证据整理";
+            case "GEN" -> "回答生成";
+            case "FINAL" -> "完成";
+            default -> phase;
+        };
+    }
+
+    private static String toEventLabel(String event) {
+        return switch (event) {
+            case "rag-request-start" -> "问答请求开始";
+            case "retrieval-profile-ready" -> "检索配置已确定";
+            case "retrieval-finished" -> "检索完成";
+            case "vector-search-timeout-empty-fallback" -> "向量检索超时，降级为空结果";
+            case "vector-search-execution-failed-empty-fallback" -> "向量检索失败，降级为空结果";
+            case "vector-search-interrupted-empty-fallback" -> "向量检索被中断，降级为空结果";
+            case "vector-search-unexpected-error-empty-fallback" -> "向量检索异常，降级为空结果";
+            case "expanded-query-recalled" -> "改写问题召回完成";
+            case "llm-query-rewrite-failed-rule-fallback" -> "模型问题改写失败，回退规则改写";
+            case "llm-answer-failed-template-fallback" -> "模型回答失败，回退模板回答";
+            case "llm-evidence-organizer-start" -> "模型证据整理开始";
+            case "llm-evidence-organizer-empty-rule-fallback" -> "模型证据整理无有效结果，回退规则压缩";
+            case "llm-evidence-organizer-finished" -> "模型证据整理完成";
+            case "llm-evidence-organizer-failed-rule-fallback" -> "模型证据整理失败，回退规则压缩";
+            case "stream-answer-failed-fallback-template" -> "流式回答失败，回退模板回答";
+            case "sync-answer-finished" -> "同步问答完成";
+            default -> event;
+        };
+    }
+
+    private static String toFieldLabel(String field) {
+        if (!StringUtils.hasText(field)) {
+            return "字段";
+        }
+        return switch (field) {
+            case "sessionId" -> "会话ID";
+            case "userId" -> "用户ID";
+            case "knowledgeBaseId" -> "知识库ID";
+            case "question" -> "问题";
+            case "query" -> "检索问题";
+            case "queryIndex" -> "问题序号";
+            case "vectorStoreEnabled" -> "向量库启用";
+            case "frontIndexType" -> "前索引类型";
+            case "topK" -> "召回数量";
+            case "candidateK" -> "候选数量";
+            case "shouldSearchKb" -> "是否检索知识库";
+            case "mixedRuleTypes" -> "是否混合规则";
+            case "fileRetrievalMode" -> "文件检索模式";
+            case "chunkConfig" -> "分片配置";
+            case "retrievedCount" -> "命中候选数";
+            case "sourcesCount" -> "溯源条数";
+            case "bestScore" -> "最高分";
+            case "secondPassUsed" -> "是否使用二次召回";
+            case "timeoutSeconds" -> "超时秒数";
+            case "idleTimeoutSeconds" -> "流空闲超时秒数";
+            case "error" -> "异常信息";
+            case "rawHits" -> "原始命中数";
+            case "dedupHits" -> "去重后命中数";
+            case "boostedTopK" -> "放宽召回数量";
+            case "boostedCandidateK" -> "放宽候选数量";
+            case "needHuman" -> "是否转人工";
+            case "confidence" -> "置信度";
+            case "answerPreview" -> "回答预览";
+            case "sources" -> "来源数";
+            case "totalLength" -> "总文本长度";
+            case "outputBlocks" -> "输出证据块数";
+            case "outputLength" -> "输出文本长度";
+            default -> field;
+        };
     }
 
     private static void emit(Consumer<RagStreamEvent> eventConsumer, RagStreamEvent event) {
@@ -1109,6 +1649,9 @@ public class RagAgentService {
     }
 
     private record PromptBundle(String systemPrompt, String userPrompt) {
+    }
+
+    private record SentenceScore(int index, int score) {
     }
 
     private record RankedDocument(

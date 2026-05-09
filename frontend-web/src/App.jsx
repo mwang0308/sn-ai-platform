@@ -1,4 +1,6 @@
 import { useEffect, useState } from "react";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
 import {
   agentSteps,
   architectureLayers,
@@ -13,156 +15,120 @@ const CHAT_API = "http://localhost:7772/api/chat";
 const GATEWAY_HUMAN_API = "http://localhost:7772/api/gateway/human/tickets";
 const RAG_STREAM_API = "http://localhost:7773/api/admin/rag/stream";
 
-const escapeHtml = (value) => String(value || "")
-  .replaceAll("&", "&amp;")
-  .replaceAll("<", "&lt;")
-  .replaceAll(">", "&gt;")
-  .replaceAll("\"", "&quot;")
-  .replaceAll("'", "&#39;");
-
-const renderInlineMarkdown = (text) => {
-  let html = escapeHtml(text || "");
-  html = html.replace(/`([^`\n]+)`/g, "<code>$1</code>");
-  html = html.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
-  html = html.replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noreferrer">$1</a>');
-  return html;
-};
-
 const normalizeKbQaText = (text) => String(text || "")
   .replace(/\r/g, "")
   .replace(/<br\s*\/?>/gi, "\n")
   .replace(/&nbsp;/gi, " ");
-
-const parseMarkdownTableRow = (line) => {
-  const trimmed = String(line || "").trim();
-  if (!trimmed.startsWith("|") || !trimmed.endsWith("|")) {
-    return null;
-  }
-  return trimmed
-    .slice(1, -1)
-    .split("|")
-    .map((cell) => cell.trim());
-};
-
-const isMarkdownTableSeparator = (line) => /^\|?[\s:-|]+\|?$/.test(String(line || "").trim());
-
-const renderMarkdownTable = (lines, key) => {
-  const rows = lines
-    .map(parseMarkdownTableRow)
-    .filter((row) => Array.isArray(row) && row.length > 0);
-  if (rows.length < 2) {
-    return null;
-  }
-  const [header, ...bodyRows] = rows.filter((row, idx) => idx === 0 || !isMarkdownTableSeparator(lines[idx]));
-  if (!header?.length || !bodyRows.length) {
-    return null;
-  }
-  return (
-    <div key={key} className="kb-qa-table-wrap">
-      <table className="kb-qa-table">
-        <thead>
-          <tr>
-            {header.map((cell, idx) => (
-              <th key={`${key}-th-${idx}`} dangerouslySetInnerHTML={{ __html: renderInlineMarkdown(cell) }} />
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {bodyRows.map((row, rowIdx) => (
-            <tr key={`${key}-tr-${rowIdx}`}>
-              {header.map((_, colIdx) => (
-                <td
-                  key={`${key}-td-${rowIdx}-${colIdx}`}
-                  dangerouslySetInnerHTML={{ __html: renderInlineMarkdown(row[colIdx] || "") }}
-                />
-              ))}
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
-  );
-};
-
-const renderMarkdownBlock = (block, key) => {
-  const lines = String(block || "").split("\n").map((line) => line.trimEnd());
-  if (!lines.length) {
-    return null;
-  }
-  if (lines.length >= 2 && parseMarkdownTableRow(lines[0]) && lines.some((line) => isMarkdownTableSeparator(line))) {
-    const tableNode = renderMarkdownTable(lines, key);
-    if (tableNode) {
-      return tableNode;
-    }
-  }
-  if (lines.every((line) => /^[-*]\s+/.test(line))) {
-    return (
-      <ul key={key}>
-        {lines.map((line, idx) => (
-          <li key={`${key}-li-${idx}`} dangerouslySetInnerHTML={{ __html: renderInlineMarkdown(line.replace(/^[-*]\s+/, "")) }} />
-        ))}
-      </ul>
-    );
-  }
-  if (lines.every((line) => /^\d+\.\s+/.test(line))) {
-    return (
-      <ol key={key}>
-        {lines.map((line, idx) => (
-          <li key={`${key}-li-${idx}`} dangerouslySetInnerHTML={{ __html: renderInlineMarkdown(line.replace(/^\d+\.\s+/, "")) }} />
-        ))}
-      </ol>
-    );
-  }
-  if (lines.length === 1) {
-    const line = lines[0].trim();
-    if (/^###\s+/.test(line)) {
-      return <h5 key={key} dangerouslySetInnerHTML={{ __html: renderInlineMarkdown(line.replace(/^###\s+/, "")) }} />;
-    }
-    if (/^##\s+/.test(line)) {
-      return <h4 key={key} dangerouslySetInnerHTML={{ __html: renderInlineMarkdown(line.replace(/^##\s+/, "")) }} />;
-    }
-    if (/^#\s+/.test(line)) {
-      return <h3 key={key} dangerouslySetInnerHTML={{ __html: renderInlineMarkdown(line.replace(/^#\s+/, "")) }} />;
-    }
-  }
-  return (
-    <p key={key} dangerouslySetInnerHTML={{ __html: renderInlineMarkdown(lines.join("<br />")) }} />
-  );
-};
 
 const renderKbQaMessageBody = (text, streaming = false) => {
   const source = normalizeKbQaText(text);
   if (!source.trim()) {
     return streaming ? <p>正在生成回答<span className="streaming-cursor" /></p> : <p>（空响应）</p>;
   }
-  const segments = source.split(/```/);
-  const nodes = [];
-  segments.forEach((segment, idx) => {
-    if (idx % 2 === 1) {
-      const codeLines = segment.split("\n");
-      const firstLine = codeLines[0] || "";
-      const language = /^[a-zA-Z0-9+#._-]+$/.test(firstLine.trim()) ? firstLine.trim() : "";
-      const code = language ? codeLines.slice(1).join("\n") : segment;
-      nodes.push(
-        <pre key={`code-${idx}`} className="kb-qa-code-block">
-          {language ? <span className="kb-qa-code-lang">{language}</span> : null}
-          <code>{code.trim()}</code>
-        </pre>
-      );
+  return (
+    <>
+      <ReactMarkdown
+        remarkPlugins={[remarkGfm]}
+        components={{
+          pre: ({ children }) => <pre className="kb-qa-code-block">{children}</pre>,
+          code: ({ inline, className, children, ...props }) => {
+            const match = /language-(\w+)/.exec(className || "");
+            if (inline) {
+              return <code {...props}>{children}</code>;
+            }
+            return (
+              <code {...props}>
+                {match ? <span className="kb-qa-code-lang">{match[1]}</span> : null}
+                {children}
+              </code>
+            );
+          },
+          table: ({ children }) => (
+            <div className="kb-qa-table-wrap">
+              <table className="kb-qa-table">{children}</table>
+            </div>
+          )
+        }}
+      >
+        {source}
+      </ReactMarkdown>
+      {streaming ? <span className="streaming-cursor" /> : null}
+    </>
+  );
+};
+
+const createKbQaMessageId = (prefix = "msg") => `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+const createKbQaStepId = () => `step-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+const groupKbQaSteps = (steps) => {
+  const isImportantSubstep = (message) => {
+    const text = String(message || "");
+    return text.includes("正在调用模型生成二次召回问题")
+      || text.includes("问题改写完成")
+      || text.includes("回退规则改写")
+      || text.includes("按第 1 个改写问题召回")
+      || text.includes("按第 2 个改写问题召回")
+      || text.includes("按第 3 个改写问题召回")
+      || text.includes("按第 4 个改写问题召回")
+      || text.includes("正在融合多问题召回结果")
+      || text.includes("正在调用模型整理知识证据")
+      || text.includes("知识证据整理完成")
+      || text.includes("证据整理失败")
+      || text.includes("回退规则压缩")
+      || text.includes("模型开始流式输出回答");
+  };
+  const groups = [];
+  let currentGroup = null;
+  (steps || []).forEach((step) => {
+    const message = String(step?.message || "");
+    const majorMatch = message.match(/^步骤\s*(\d+\/\d+)[:：]\s*(.*)$/);
+    if (majorMatch) {
+      currentGroup = {
+        id: step.id,
+        type: step.type || "status",
+        order: majorMatch[1],
+        title: majorMatch[2] || message,
+        time: step.time,
+        children: []
+      };
+      groups.push(currentGroup);
       return;
     }
-    segment
-      .split(/\n\s*\n/)
-      .map((block) => block.trim())
-      .filter(Boolean)
-      .forEach((block, blockIdx) => {
-        nodes.push(renderMarkdownBlock(block, `block-${idx}-${blockIdx}`));
-      });
+    if (!currentGroup) {
+      currentGroup = {
+        id: `${step.id}-group`,
+        type: "status",
+        order: "准备",
+        title: "准备阶段",
+        time: step.time,
+        children: []
+      };
+      groups.push(currentGroup);
+    }
+    if (isImportantSubstep(message)) {
+      currentGroup.children.push(step);
+    }
   });
-  if (streaming) {
-    nodes.push(<span key="cursor" className="streaming-cursor" />);
-  }
-  return nodes;
+  return groups;
+};
+
+const groupKbQaRounds = (messages) => {
+  const rounds = [];
+  let pendingUser = null;
+  (messages || []).forEach((message) => {
+    if (message?.role === "user") {
+      pendingUser = message;
+      return;
+    }
+    if (message?.role === "assistant") {
+      rounds.push({
+        id: message.id || createKbQaMessageId("round"),
+        user: pendingUser,
+        assistant: message
+      });
+      pendingUser = null;
+    }
+  });
+  return rounds;
 };
 
 const adminSections = [
@@ -691,7 +657,10 @@ function AdminView() {
   });
   const [kbQaMessages, setKbQaMessages] = useState([]);
   const [kbQaBusy, setKbQaBusy] = useState(false);
-const [kbQaStatus, setKbQaStatus] = useState("选择知识库并输入问题，系统会按 SSE 流式返回问答结果。");
+  const [kbQaStatus, setKbQaStatus] = useState("选择知识库并输入问题，系统会按 SSE 流式返回问答结果。");
+  const [kbQaSteps, setKbQaSteps] = useState([]);
+  const [kbQaShowAllSources, setKbQaShowAllSources] = useState(false);
+  const [kbQaSelectedMessageId, setKbQaSelectedMessageId] = useState("");
   // On refresh: keep sidebar collapsed and do not jump to config pages.
   const [sidebarOpen, setSidebarOpen] = useState({ system: false, ops: false, dirs: false });
 
@@ -1515,11 +1484,35 @@ const [kbQaStatus, setKbQaStatus] = useState("选择知识库并输入问题，�
   const clearKbQaConversation = () => {
     setKbQaMessages([]);
     setKbQaStatus("会话已清空，可继续验证新的问题。");
+    setKbQaSteps([]);
+    setKbQaShowAllSources(false);
+    setKbQaSelectedMessageId("");
   };
 
   const resetKbQaSession = () => {
     setKbQaForm((v) => ({ ...v, sessionId: createKbQaSessionId() }));
     setKbQaStatus("已生成新的验证会话。");
+    setKbQaSteps([]);
+    setKbQaShowAllSources(false);
+    setKbQaSelectedMessageId("");
+  };
+
+  const appendKbQaStep = (message, type = "status") => {
+    const text = (message || "").trim();
+    if (!text) {
+      return;
+    }
+    setKbQaSteps((steps) => {
+      if (steps[steps.length - 1]?.message === text) {
+        return steps;
+      }
+      return [...steps, {
+        id: createKbQaStepId(),
+        type,
+        message: text,
+        time: new Date().toLocaleTimeString("zh-CN", { hour12: false })
+      }];
+    });
   };
 
   const updateStreamingAssistant = (updater) => {
@@ -1540,6 +1533,7 @@ const [kbQaStatus, setKbQaStatus] = useState("选择知识库并输入问题，�
     if (eventType === "status" || eventType === "retrieved") {
       if (payload?.message) {
         setKbQaStatus(payload.message);
+        appendKbQaStep(payload.message, eventType);
       }
       if (Array.isArray(payload?.sources) || typeof payload?.confidence === "number" || typeof payload?.needHuman === "boolean") {
         updateStreamingAssistant((item) => ({
@@ -1568,6 +1562,7 @@ const [kbQaStatus, setKbQaStatus] = useState("选择知识库并输入问题，�
         streaming: false
       }));
       setKbQaStatus(payload?.message || "问答完成。");
+      appendKbQaStep(payload?.message || "问答完成。", "complete");
       return;
     }
     if (eventType === "error") {
@@ -1577,6 +1572,7 @@ const [kbQaStatus, setKbQaStatus] = useState("选择知识库并输入问题，�
         streaming: false
       }));
       setKbQaStatus(payload?.message || "流式问答失败。");
+      appendKbQaStep(payload?.message || "流式问答失败。", "error");
     }
   };
 
@@ -1593,24 +1589,32 @@ const [kbQaStatus, setKbQaStatus] = useState("选择知识库并输入问题，�
     }
     const sessionId = (kbQaForm.sessionId || "").trim() || createKbQaSessionId();
     const userId = (kbQaForm.userId || "").trim() || "admin-validator";
+    const userMessageId = createKbQaMessageId("user");
+    const assistantMessageId = createKbQaMessageId("assistant");
     setKbQaForm((v) => ({ ...v, sessionId }));
     setKbQaBusy(true);
-      setKbQaStatus("正在发起知识库问答...");
+    setKbQaStatus("正在发起知识库问答...");
+    setKbQaSteps([{ id: createKbQaStepId(), type: "status", message: "正在发起知识库问答...", time: new Date().toLocaleTimeString("zh-CN", { hour12: false }) }]);
+    setKbQaShowAllSources(false);
+    setKbQaSelectedMessageId(assistantMessageId);
     setKbQaMessages((messages) => [
       ...messages,
       {
+        id: userMessageId,
         role: "user",
-          title: "问答问题",
+        title: "问答问题",
         body: question
       },
       {
+        id: assistantMessageId,
         role: "assistant",
         title: "知识库回答",
         body: "",
         sources: [],
         confidence: null,
         needHuman: false,
-        streaming: true
+        streaming: true,
+        question
       }
     ]);
     try {
@@ -1682,11 +1686,25 @@ const [kbQaStatus, setKbQaStatus] = useState("选择知识库并输入问题，�
         body: item.body || `验证失败：${e?.message || "network error"}`,
         streaming: false
       }));
-      setKbQaStatus(`验证失败：${e?.message || "network error"}`);
+      const errorMessage = `验证失败：${e?.message || "network error"}`;
+      setKbQaStatus(errorMessage);
+      appendKbQaStep(errorMessage, "error");
     } finally {
       setKbQaBusy(false);
     }
   };
+
+  const kbQaAssistantMessages = kbQaMessages.filter((item) => item.role === "assistant");
+  const kbQaRounds = groupKbQaRounds(kbQaMessages);
+  const kbQaCurrentRound = kbQaRounds[kbQaRounds.length - 1] || null;
+  const kbQaHistoryRounds = kbQaRounds.slice(0, -1).reverse();
+  const kbQaSelectedAssistant = kbQaAssistantMessages.find((item) => item.id === kbQaSelectedMessageId)
+    || kbQaAssistantMessages[kbQaAssistantMessages.length - 1]
+    || null;
+  const kbQaVisibleSources = kbQaSelectedAssistant
+    ? (kbQaShowAllSources ? (kbQaSelectedAssistant.sources || []) : (kbQaSelectedAssistant.sources || []).slice(0, 4))
+    : [];
+  const kbQaStepGroups = groupKbQaSteps(kbQaSteps);
 
   return (
     <div className="container">
@@ -2372,32 +2390,106 @@ const [kbQaStatus, setKbQaStatus] = useState("选择知识库并输入问题，�
                     <div className={`kb-qa-status-indicator${kbQaBusy ? " active" : ""}`}>{kbQaBusy ? "Streaming" : "Ready"}</div>
                   </div>
                   <p>{kbQaStatus}</p>
+                  <div className="kb-qa-step-list">
+                    {kbQaStepGroups.length ? kbQaStepGroups.map((group) => (
+                      <div key={group.id} className={`kb-qa-step-group ${group.type || "status"}`}>
+                        <div className={`kb-qa-step-item major ${group.type || "status"}`}>
+                          <span className="kb-qa-step-dot" />
+                          <div className="kb-qa-step-content">
+                            <strong>{group.order ? `${group.order} ${group.title}` : group.title}</strong>
+                            <span>{group.time}</span>
+                          </div>
+                        </div>
+                        {group.children?.length ? (
+                          <div className="kb-qa-substep-list">
+                            {group.children.map((step) => (
+                              <div key={step.id} className={`kb-qa-step-item sub ${step.type || "status"}`}>
+                                <span className="kb-qa-step-dot" />
+                                <div className="kb-qa-step-content">
+                                  <strong>{step.message}</strong>
+                                  <span>{step.time}</span>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        ) : null}
+                      </div>
+                    )) : (
+                      <div className="kb-qa-step-empty">当前没有运行步骤。</div>
+                    )}
+                  </div>
                 </div>
 
                 <div className="kb-qa-transcript">
-                  {kbQaMessages.length ? kbQaMessages.map((item, idx) => (
-                    <article key={`kbqa-${idx}`} className={`kb-qa-message ${item.role === "user" ? "user" : "assistant"}`}>
-                      <div className="kb-qa-message-head">
-                          <strong>{item.title || (item.role === "user" ? "问答问题" : "知识库回答")}</strong>
-                        {item.role === "assistant" && typeof item.confidence === "number" && (
-                          <span>{`置信度 ${(item.confidence * 100).toFixed(0)}%`}</span>
-                        )}
-                      </div>
-                      {item.role === "assistant" ? (
-                        <div className={`kb-qa-message-body kb-qa-rich-text${item.streaming ? " streaming" : ""}`}>
-                          {renderKbQaMessageBody(item.body, item.streaming)}
-                        </div>
-                      ) : (
-                        <div className="kb-qa-message-body">{item.body || "（空响应）"}</div>
-                      )}
-                      {item.role === "assistant" && Array.isArray(item.sources) && item.sources.length > 0 && (
-                        <div className="kb-qa-inline-sources">
-                          <span>{`命中 ${item.sources.length} 条知识片段`}</span>
-                          {item.needHuman ? <span>建议转人工复核</span> : null}
-                        </div>
-                      )}
-                    </article>
-                  )) : (
+                  {kbQaRounds.length ? (
+                    <>
+                      {kbQaCurrentRound ? (
+                        <section className="kb-qa-current-round">
+                          <div className="kb-qa-round-head">
+                            <strong>当前问答</strong>
+                            <span>{kbQaCurrentRound.assistant?.streaming ? "生成中" : "最新一轮"}</span>
+                          </div>
+                          {kbQaCurrentRound.user ? (
+                            <article className="kb-qa-message user">
+                              <div className="kb-qa-message-head">
+                                <strong>{kbQaCurrentRound.user.title || "问答问题"}</strong>
+                              </div>
+                              <div className="kb-qa-message-body">{kbQaCurrentRound.user.body || "（空响应）"}</div>
+                            </article>
+                          ) : null}
+                          {kbQaCurrentRound.assistant ? (
+                            <article
+                              className={`kb-qa-message assistant${kbQaSelectedAssistant?.id === kbQaCurrentRound.assistant.id ? " selected" : ""}`}
+                              onClick={() => setKbQaSelectedMessageId(kbQaCurrentRound.assistant.id || "")}
+                              role="button"
+                              tabIndex={0}
+                            >
+                              <div className="kb-qa-message-head">
+                                <strong>{kbQaCurrentRound.assistant.title || "知识库回答"}</strong>
+                                {typeof kbQaCurrentRound.assistant.confidence === "number" ? (
+                                  <span>{`置信度 ${(kbQaCurrentRound.assistant.confidence * 100).toFixed(0)}%`}</span>
+                                ) : null}
+                              </div>
+                              <div className={`kb-qa-message-body kb-qa-rich-text${kbQaCurrentRound.assistant.streaming ? " streaming" : ""}`}>
+                                {renderKbQaMessageBody(kbQaCurrentRound.assistant.body, kbQaCurrentRound.assistant.streaming)}
+                              </div>
+                              {Array.isArray(kbQaCurrentRound.assistant.sources) && kbQaCurrentRound.assistant.sources.length > 0 ? (
+                                <div className="kb-qa-inline-sources">
+                                  <span>{`命中 ${kbQaCurrentRound.assistant.sources.length} 条知识片段`}</span>
+                                  {kbQaCurrentRound.assistant.needHuman ? <span>建议转人工复核</span> : null}
+                                </div>
+                              ) : null}
+                            </article>
+                          ) : null}
+                        </section>
+                      ) : null}
+
+                      {kbQaHistoryRounds.length ? (
+                        <section className="kb-qa-history">
+                          <div className="kb-qa-round-head">
+                            <strong>历史问答</strong>
+                            <span>{`${kbQaHistoryRounds.length} 条`}</span>
+                          </div>
+                          <div className="kb-qa-history-list">
+                            {kbQaHistoryRounds.map((round, idx) => (
+                              <button
+                                key={round.id || `history-${idx}`}
+                                type="button"
+                                className={`kb-qa-history-item${kbQaSelectedAssistant?.id === round.assistant?.id ? " selected" : ""}`}
+                                onClick={() => setKbQaSelectedMessageId(round.assistant?.id || "")}
+                              >
+                                <div className="kb-qa-history-top">
+                                  <strong>{round.user?.body || "未记录问题"}</strong>
+                                  <span>{round.assistant?.streaming ? "生成中" : `命中 ${(round.assistant?.sources || []).length} 条`}</span>
+                                </div>
+                                <p>{round.assistant?.body || "暂无回答内容"}</p>
+                              </button>
+                            ))}
+                          </div>
+                        </section>
+                      ) : null}
+                    </>
+                  ) : (
                     <div className="kb-qa-empty">选择知识库并输入问题后，这里会显示流式回答和命中溯源。</div>
                   )}
                 </div>
@@ -2417,59 +2509,82 @@ const [kbQaStatus, setKbQaStatus] = useState("选择知识库并输入问题，�
 
               <aside className="kb-qa-side">
                 <div className="kb-qa-side-shell">
-                  <div className="kb-qa-side-card kb-qa-side-card-primary">
+                  <div className="kb-qa-side-card kb-qa-side-card-primary kb-qa-side-overview">
                     <div className="kb-qa-side-head">
-                      <span className="kb-qa-side-kicker">Knowledge Base</span>
-                      <strong>当前知识库</strong>
+                      <span className="kb-qa-side-kicker">Knowledge Base QA</span>
+                      <strong>{findDirectory(kbQaForm.knowledgeBaseId)?.name || kbQaForm.knowledgeBaseId || "未选择知识库"}</strong>
                     </div>
-                    <div className="kb-qa-side-value">
-                      {findDirectory(kbQaForm.knowledgeBaseId)?.name || kbQaForm.knowledgeBaseId || "-"}
+                    <p>{findDirectory(kbQaForm.knowledgeBaseId)?.description || "直接使用流式 RAG 链路进行知识库问答验证。"}</p>
+                    <div className="kb-qa-side-metrics">
+                      <div className="kb-qa-metric-card">
+                        <span>回答数</span>
+                        <strong>{kbQaAssistantMessages.length}</strong>
+                      </div>
+                      <div className="kb-qa-metric-card">
+                        <span>当前会话</span>
+                        <strong>{kbQaForm.sessionId || "-"}</strong>
+                      </div>
                     </div>
-                    <p>{findDirectory(kbQaForm.knowledgeBaseId)?.description || "用于验证知识库问答质量、命中范围和答案稳定性。"}</p>
                   </div>
                   <div className="kb-qa-side-card">
                     <div className="kb-qa-side-head">
-                      <span className="kb-qa-side-kicker">Flow</span>
-                      <strong>问答说明</strong>
+                      <span className="kb-qa-side-kicker">Selection</span>
+                      <strong>当前选中回答</strong>
                     </div>
-                    <div className="kb-qa-side-badge">智能客服同款模型链路</div>
-                    <p>该页直接调用 ai-agent-service 的流式 RAG 接口，问答结果与智能客服使用的模型和提示词保持一致。</p>
+                    {kbQaSelectedAssistant ? (
+                      <>
+                        <div className="kb-qa-side-badge">{kbQaSelectedAssistant.streaming ? "正在生成" : "已完成"}</div>
+                        <p>{kbQaSelectedAssistant.question || "当前回答对应的问题未记录。"}</p>
+                      </>
+                    ) : (
+                      <p>左侧点击任一回答后，这里会显示该条回答的命中溯源。</p>
+                    )}
                   </div>
-                  {(() => {
-                    const latestAssistant = [...kbQaMessages].reverse().find((item) => item.role === "assistant" && Array.isArray(item.sources) && item.sources.length);
-                    return (
-                      <section className="kb-qa-side-card kb-qa-trace-card">
-                        <div className="kb-qa-side-head">
-                          <span className="kb-qa-side-kicker">Trace</span>
-                          <strong>命中溯源</strong>
+                  <section className="kb-qa-side-card kb-qa-trace-card">
+                    <div className="kb-qa-side-head">
+                      <span className="kb-qa-side-kicker">Trace</span>
+                      <strong>命中溯源</strong>
+                    </div>
+                    {kbQaSelectedAssistant && Array.isArray(kbQaSelectedAssistant.sources) && kbQaSelectedAssistant.sources.length > 0 ? (
+                      <>
+                        <div className="kb-qa-trace-summary">
+                          <span className="kb-qa-side-badge">{`命中 ${kbQaSelectedAssistant.sources.length} 条来源`}</span>
+                          {kbQaSelectedAssistant.needHuman ? <span className="kb-qa-side-badge warn">建议人工复核</span> : null}
+                          {kbQaSelectedAssistant.sources.length > 4 ? (
+                            <button
+                              type="button"
+                              className="kb-qa-trace-toggle"
+                              onClick={() => setKbQaShowAllSources((v) => !v)}
+                            >
+                              {kbQaShowAllSources ? "收起" : `查看全部 ${kbQaSelectedAssistant.sources.length} 条`}
+                            </button>
+                          ) : null}
                         </div>
-                        {latestAssistant ? (
-                          <>
-                            <div className="kb-qa-trace-summary">
-                              <span className="kb-qa-side-badge">{`命中 ${latestAssistant.sources.length} 条来源`}</span>
-                              {latestAssistant.needHuman ? <span className="kb-qa-side-badge warn">建议人工复核</span> : null}
-                            </div>
-                            <div className="kb-qa-source-list">
-                              {latestAssistant.sources.slice(0, 4).map((source, idx) => (
-                                <article key={`src-${idx}`} className="kb-qa-source-card">
-                                  <div className="kb-qa-source-card-head">
-                                    <strong>{source.sourceName || "未命名知识片段"}</strong>
-                                    <span>{source.pageNo != null ? `页码 ${source.pageNo}` : (source.documentId || "-")}</span>
-                                  </div>
-                                  <p>{source.chunkText || "-"}</p>
-                                </article>
-                              ))}
-                            </div>
-                          </>
-                        ) : (
-                          <div className="kb-qa-trace-empty">
-                            <span className="kb-qa-side-badge">暂无命中</span>
-                            <p>回答开始后会在这里展示最近一次命中的知识片段。</p>
-                          </div>
-                        )}
-                      </section>
-                    );
-                  })()}
+                        <div className="kb-qa-source-list">
+                          {kbQaVisibleSources.map((source, idx) => (
+                            <article key={`${kbQaSelectedAssistant.id || "selected"}-src-${idx}`} className="kb-qa-source-card">
+                              <div className="kb-qa-source-card-head">
+                                <strong>{source.sourceName || "未命名知识片段"}</strong>
+                                <span>{source.pageNo != null ? `页码 ${source.pageNo}` : (source.documentId || "-")}</span>
+                              </div>
+                              <p>{source.chunkText || "-"}</p>
+                            </article>
+                          ))}
+                        </div>
+                      </>
+                    ) : (
+                      <div className="kb-qa-trace-empty">
+                        <span className="kb-qa-side-badge">
+                          {kbQaSelectedAssistant?.streaming ? "正在检索" : "暂无命中"}
+                        </span>
+                        <p>
+                          {kbQaSelectedAssistant?.streaming
+                            ? "当前回答正在检索和生成，命中溯源会随结果实时刷新。"
+                            : "当前选中回答没有返回命中溯源。"}
+                        </p>
+                      </div>
+                    )}
+                  </section>
                 </div>
               </aside>
             </div>

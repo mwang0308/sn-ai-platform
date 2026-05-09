@@ -113,6 +113,12 @@ sn:
       stream-idle-timeout-seconds: ${SN_RAG_STREAM_IDLE_TIMEOUT_SECONDS:90}
       prompt-source-limit: ${SN_RAG_PROMPT_SOURCE_LIMIT:0}
       prompt-source-chunk-max-length: ${SN_RAG_PROMPT_SOURCE_CHUNK_MAX_LENGTH:0}
+      prompt-evidence-sentence-limit: ${SN_RAG_PROMPT_EVIDENCE_SENTENCE_LIMIT:4}
+      prompt-evidence-max-length: ${SN_RAG_PROMPT_EVIDENCE_MAX_LENGTH:420}
+      prompt-total-evidence-max-length: ${SN_RAG_PROMPT_TOTAL_EVIDENCE_MAX_LENGTH:2600}
+      llm-evidence-organizer-enabled: ${SN_RAG_LLM_EVIDENCE_ORGANIZER_ENABLED:true}
+      llm-evidence-organizer-min-source-count: ${SN_RAG_LLM_EVIDENCE_ORGANIZER_MIN_SOURCE_COUNT:3}
+      llm-evidence-organizer-min-total-length: ${SN_RAG_LLM_EVIDENCE_ORGANIZER_MIN_TOTAL_LENGTH:1600}
       second-pass-enabled: ${SN_RAG_SECOND_PASS_ENABLED:true}
       second-pass-low-confidence-threshold: ${SN_RAG_SECOND_PASS_LOW_CONFIDENCE_THRESHOLD:0.5}
       second-pass-max-queries: ${SN_RAG_SECOND_PASS_MAX_QUERIES:4}
