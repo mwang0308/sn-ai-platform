@@ -14,6 +14,9 @@ public class KbChunkRuleEntity {
     @Column(name = "id", length = 64, nullable = false)
     private String id;
 
+    @Column(name = "document_id", length = 64, nullable = false)
+    private String documentId;
+
     @Column(name = "rule_type", length = 32, nullable = false)
     private String ruleType;
 
@@ -35,6 +38,14 @@ public class KbChunkRuleEntity {
 
     public void setId(String id) {
         this.id = id;
+    }
+
+    public String getDocumentId() {
+        return documentId;
+    }
+
+    public void setDocumentId(String documentId) {
+        this.documentId = documentId;
     }
 
     public String getRuleType() {

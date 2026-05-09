@@ -1284,7 +1284,9 @@ button:disabled {
 
 .input-area input,
 .form-group input,
-.toolbar select {
+.form-group textarea,
+.toolbar select,
+.param-item select {
   flex: 1;
   min-width: 0;
   padding: 10px;
@@ -1294,6 +1296,15 @@ button:disabled {
 
 .toolbar select {
   min-width: 180px;
+}
+
+.form-group textarea,
+.kb-qa-composer textarea {
+  width: 100%;
+  resize: vertical;
+  min-height: 120px;
+  font: inherit;
+  line-height: 1.6;
 }
 
 .param-group {
@@ -1330,6 +1341,119 @@ button:disabled {
 .param-item input[type="range"] {
   flex: 1;
   margin: 0;
+}
+
+.kb-qa-toolbar {
+  margin-bottom: 14px;
+}
+
+.kb-qa-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.7fr) minmax(300px, 0.9fr);
+  gap: 14px;
+  align-items: start;
+}
+
+.kb-qa-panel,
+.kb-qa-side {
+  display: grid;
+  gap: 14px;
+}
+
+.kb-qa-status-card {
+  margin-bottom: 0;
+}
+
+.kb-qa-transcript {
+  min-height: 360px;
+  max-height: 62vh;
+  overflow: auto;
+  padding: 14px;
+  border-radius: 10px;
+  background: linear-gradient(180deg, #f7faff 0%, #eef3fb 100%);
+  border: 1px solid #dbe4ef;
+}
+
+.kb-qa-empty {
+  color: #64748b;
+  font-size: 13px;
+  line-height: 1.7;
+}
+
+.kb-qa-message {
+  display: grid;
+  gap: 8px;
+  padding: 14px;
+  border-radius: 10px;
+  margin-bottom: 12px;
+  border: 1px solid #dbe4ef;
+  background: #fff;
+}
+
+.kb-qa-message.user {
+  border-left: 4px solid #1a478a;
+}
+
+.kb-qa-message.assistant {
+  border-left: 4px solid #0f766e;
+}
+
+.kb-qa-message-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  color: #143a73;
+}
+
+.kb-qa-message-head span {
+  color: #64748b;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.kb-qa-message-body {
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: #334155;
+  line-height: 1.7;
+  font-size: 14px;
+}
+
+.kb-qa-inline-sources {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  color: #64748b;
+  font-size: 12px;
+}
+
+.kb-qa-inline-sources span {
+  padding: 4px 8px;
+  border-radius: 999px;
+  background: #eef4fb;
+  border: 1px solid #d5e1ef;
+}
+
+.kb-qa-composer {
+  display: grid;
+  gap: 10px;
+  padding: 14px;
+  border-radius: 10px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+}
+
+.kb-qa-composer label {
+  font-weight: 600;
+  color: #143a73;
+}
+
+.kb-qa-source-card p {
+  display: -webkit-box;
+  -webkit-line-clamp: 6;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
 }
 
 .param-value {
@@ -1764,6 +1888,10 @@ button:disabled {
 
   .knowledge-preview-section-head {
     align-items: flex-start;
+  }
+
+  .kb-qa-layout {
+    grid-template-columns: 1fr;
   }
 
 }

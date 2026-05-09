@@ -11,6 +11,7 @@ const KB_API = "http://localhost:7771/api/kb";
 const HUMAN_API = "http://localhost:7771/api/human/tickets";
 const CHAT_API = "http://localhost:7772/api/chat";
 const GATEWAY_HUMAN_API = "http://localhost:7772/api/gateway/human/tickets";
+const RAG_STREAM_API = "http://localhost:7773/api/admin/rag/stream";
 
 const adminSections = [
   { key: "directory", label: "目录管理" },
@@ -162,7 +163,7 @@ const defaultChunkForm = {
   delimiter: "\\n",
   summarySentenceCount: 3,
   hypotheticalQuestionCount: 3,
-  metadataKeywordCount: 4
+  vectorRecallCount: 4
 };
 
 const chunkingFieldGroups = {
@@ -206,7 +207,7 @@ const frontIndexFieldGroups = {
     { key: "hypotheticalQuestionCount", label: "问题数量", help: "每个源块生成多少个假设性问题向量。" }
   ],
   METADATA: [
-    { key: "metadataKeywordCount", label: "关键词数量", help: "每个源块抽取的关键词上限，用于过滤和检索说明。" }
+    { key: "vectorRecallCount", label: "向量召回个数", help: "元数据索引在问答检索阶段返回的目标片段数。" }
   ]
 };
 
@@ -432,7 +433,7 @@ function AdminView() {
     && modalPreviewInfo.chunks.some((item) => item?.role === "parent" || item?.role === "child");
   const knowledgePreviewParentCount = knowledgePreviewChunkGroups.filter((group) => group.parent).length;
   const knowledgePreviewChildCount = knowledgePreviewChunkGroups.reduce((sum, group) => sum + (Array.isArray(group.children) ? group.children.length : 0), 0);
-  const renderParentChildPreviewGroups = (groups, fullGroups = groups, orphanClassName = "segment-block clickable") => (
+  const renderParentChildPreviewGroups = (groups, fullGroups = groups, orphanClassName = "segment-block clickable preview-segment-card") => (
     groups.map((group, idx) => {
       const fullGroup = fullGroups[idx] || group;
       return (
@@ -523,6 +524,22 @@ function AdminView() {
   const [msg, setMsg] = useState("");
   const [strategyForm, setStrategyForm] = useState(emptyStrategy);
   const [editingCode, setEditingCode] = useState("");
+  const createKbQaSessionId = () => {
+    try {
+      return `KBQA-${crypto.randomUUID()}`;
+    } catch {
+      return `KBQA-${Date.now()}`;
+    }
+  };
+  const [kbQaForm, setKbQaForm] = useState({
+    knowledgeBaseId: "",
+    sessionId: createKbQaSessionId(),
+    userId: "admin-validator",
+    question: ""
+  });
+  const [kbQaMessages, setKbQaMessages] = useState([]);
+  const [kbQaBusy, setKbQaBusy] = useState(false);
+  const [kbQaStatus, setKbQaStatus] = useState("选择知识库并输入问题，系统会按 SSE 流式返回验证结果。");
   // On refresh: keep sidebar collapsed and do not jump to config pages.
   const [sidebarOpen, setSidebarOpen] = useState({ system: false, ops: false, dirs: false });
 
@@ -577,8 +594,12 @@ function AdminView() {
       summarySentenceCount: Number(config.summarySentenceCount) > 0 ? Number(config.summarySentenceCount) : defaultChunkForm.summarySentenceCount,
       hypotheticalQuestionCount:
         Number(config.hypotheticalQuestionCount) > 0 ? Number(config.hypotheticalQuestionCount) : defaultChunkForm.hypotheticalQuestionCount,
-      metadataKeywordCount:
-        Number(config.metadataKeywordCount) > 0 ? Number(config.metadataKeywordCount) : defaultChunkForm.metadataKeywordCount
+      vectorRecallCount:
+        Number(config.vectorRecallCount) > 0
+          ? Number(config.vectorRecallCount)
+          : Number(config.metadataKeywordCount) > 0
+            ? Number(config.metadataKeywordCount)
+            : defaultChunkForm.vectorRecallCount
     };
   };
 
@@ -621,7 +642,7 @@ function AdminView() {
         payload.hypotheticalQuestionCount = Number(form.hypotheticalQuestionCount);
         break;
       case "METADATA":
-        payload.metadataKeywordCount = Number(form.metadataKeywordCount);
+        payload.vectorRecallCount = Number(form.vectorRecallCount);
         break;
       default:
         break;
@@ -672,6 +693,13 @@ function AdminView() {
       setStrategies(Array.isArray(stgs) ? stgs : []);
       setTickets(Array.isArray(ts) ? ts : []);
       setPublishTasks(Array.isArray(ps) ? ps : []);
+      if (Array.isArray(dirs) && dirs.length) {
+        setKbQaForm((v) => (
+          v.knowledgeBaseId
+            ? v
+            : { ...v, knowledgeBaseId: activeDirectoryId || dirs[0].id }
+        ));
+      }
     } catch (e) {
       setDirectoryTip({ type: "error", text: `加载失败：${e?.message || "network error"}（请确认 system-server 7771 已启动）` });
     } finally {
@@ -1103,7 +1131,7 @@ function AdminView() {
     chunkConfigForm.childOverlap,
     chunkConfigForm.summarySentenceCount,
     chunkConfigForm.hypotheticalQuestionCount,
-    chunkConfigForm.metadataKeywordCount
+    chunkConfigForm.vectorRecallCount
   ]);
 
   const runAssignChunks = async () => {
@@ -1127,7 +1155,7 @@ function AdminView() {
           chunkingMode: chunkConfigForm.chunkingMode,
           frontIndexType: chunkConfigForm.frontIndexType,
           fileRetrievalMode: chunkConfigForm.fileRetrievalMode,
-          config: payload.config
+          config: buildChunkConfigPayload(chunkConfigForm)
         })
       });
       if (!saveRes.ok) throw new Error(await readErrorMessage(saveRes));
@@ -1323,6 +1351,191 @@ function AdminView() {
     await loadAll();
   };
 
+  const openKbQaWorkbench = (knowledgeBaseId = "") => {
+    setSysSection("kbqa");
+    setSidebarOpen((v) => ({ ...v, ops: true }));
+    setKbQaForm((v) => ({
+      ...v,
+      knowledgeBaseId: knowledgeBaseId || activeDirectoryId || v.knowledgeBaseId || directories[0]?.id || ""
+    }));
+  };
+
+  const clearKbQaConversation = () => {
+    setKbQaMessages([]);
+    setKbQaStatus("会话已清空，可继续验证新的问题。");
+  };
+
+  const resetKbQaSession = () => {
+    setKbQaForm((v) => ({ ...v, sessionId: createKbQaSessionId() }));
+    setKbQaStatus("已生成新的验证会话。");
+  };
+
+  const updateStreamingAssistant = (updater) => {
+    setKbQaMessages((messages) => {
+      const next = [...messages];
+      for (let i = next.length - 1; i >= 0; i -= 1) {
+        if (next[i]?.role === "assistant" && next[i]?.streaming) {
+          next[i] = updater(next[i]);
+          break;
+        }
+      }
+      return next;
+    });
+  };
+
+  const handleKbQaStreamEvent = (eventName, payload) => {
+    const eventType = payload?.type || eventName || "message";
+    if (eventType === "status" || eventType === "retrieved") {
+      if (payload?.message) {
+        setKbQaStatus(payload.message);
+      }
+      if (Array.isArray(payload?.sources) || typeof payload?.confidence === "number" || typeof payload?.needHuman === "boolean") {
+        updateStreamingAssistant((item) => ({
+          ...item,
+          sources: Array.isArray(payload?.sources) ? payload.sources : item.sources,
+          confidence: typeof payload?.confidence === "number" ? payload.confidence : item.confidence,
+          needHuman: typeof payload?.needHuman === "boolean" ? payload.needHuman : item.needHuman
+        }));
+      }
+      return;
+    }
+    if (eventType === "delta") {
+      updateStreamingAssistant((item) => ({
+        ...item,
+        body: `${item.body || ""}${payload?.delta || ""}`
+      }));
+      return;
+    }
+    if (eventType === "complete") {
+      updateStreamingAssistant((item) => ({
+        ...item,
+        body: payload?.answer || item.body,
+        sources: Array.isArray(payload?.sources) ? payload.sources : item.sources,
+        confidence: typeof payload?.confidence === "number" ? payload.confidence : item.confidence,
+        needHuman: typeof payload?.needHuman === "boolean" ? payload.needHuman : item.needHuman,
+        streaming: false
+      }));
+      setKbQaStatus(payload?.message || "问答完成。");
+      return;
+    }
+    if (eventType === "error") {
+      updateStreamingAssistant((item) => ({
+        ...item,
+        body: item.body || payload?.message || "流式问答失败。",
+        streaming: false
+      }));
+      setKbQaStatus(payload?.message || "流式问答失败。");
+    }
+  };
+
+  const runKbQaValidation = async () => {
+    const question = (kbQaForm.question || "").trim();
+    const knowledgeBaseId = (kbQaForm.knowledgeBaseId || "").trim();
+    if (!knowledgeBaseId) {
+      setKbQaStatus("请选择知识库。");
+      return;
+    }
+    if (!question) {
+      setKbQaStatus("请输入要验证的问题。");
+      return;
+    }
+    const sessionId = (kbQaForm.sessionId || "").trim() || createKbQaSessionId();
+    const userId = (kbQaForm.userId || "").trim() || "admin-validator";
+    setKbQaForm((v) => ({ ...v, sessionId }));
+    setKbQaBusy(true);
+    setKbQaStatus("正在发起知识库问答验证...");
+    setKbQaMessages((messages) => [
+      ...messages,
+      {
+        role: "user",
+        title: "验证问题",
+        body: question
+      },
+      {
+        role: "assistant",
+        title: "知识库回答",
+        body: "",
+        sources: [],
+        confidence: null,
+        needHuman: false,
+        streaming: true
+      }
+    ]);
+    try {
+      const res = await fetch(RAG_STREAM_API, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "text/event-stream"
+        },
+        body: JSON.stringify({
+          question,
+          sessionId,
+          userId,
+          knowledgeBaseId,
+          traceId: `kbqa-${Date.now()}`
+        })
+      });
+      if (!res.ok) {
+        throw new Error(await readErrorMessage(res));
+      }
+      if (!res.body) {
+        throw new Error("响应体为空，无法建立流式返回");
+      }
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder("utf-8");
+      let buffer = "";
+      const dispatchFrame = (frame) => {
+        const lines = String(frame || "").replace(/\r/g, "").split("\n");
+        let eventName = "message";
+        const dataLines = [];
+        lines.forEach((line) => {
+          if (line.startsWith("event:")) {
+            eventName = line.slice(6).trim();
+            return;
+          }
+          if (line.startsWith("data:")) {
+            dataLines.push(line.slice(5).trimStart());
+          }
+        });
+        if (!dataLines.length) {
+          return;
+        }
+        const raw = dataLines.join("\n");
+        try {
+          handleKbQaStreamEvent(eventName, JSON.parse(raw));
+        } catch {
+          handleKbQaStreamEvent(eventName, { type: eventName, message: raw, delta: raw });
+        }
+      };
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        let boundary = buffer.indexOf("\n\n");
+        while (boundary >= 0) {
+          const frame = buffer.slice(0, boundary);
+          buffer = buffer.slice(boundary + 2);
+          dispatchFrame(frame);
+          boundary = buffer.indexOf("\n\n");
+        }
+      }
+      const tail = buffer.trim();
+      if (tail) {
+        dispatchFrame(tail);
+      }
+    } catch (e) {
+      updateStreamingAssistant((item) => ({
+        ...item,
+        body: item.body || `验证失败：${e?.message || "network error"}`,
+        streaming: false
+      }));
+      setKbQaStatus(`验证失败：${e?.message || "network error"}`);
+    } finally {
+      setKbQaBusy(false);
+    }
+  };
+
   return (
     <div className="container">
       <aside className="left-sidebar">
@@ -1354,6 +1567,7 @@ function AdminView() {
             <span className={`chev${sidebarOpen.ops ? "" : " closed"}`}>▾</span>
           </button>
           <ul className={`sidebar-list${sidebarOpen.ops ? "" : " collapsed"}`}>
+            <li className={sysSection === "kbqa" ? "selected" : ""} onClick={() => openKbQaWorkbench()}>知识库问答验证</li>
             <li className={sysSection === "hotwords" ? "selected" : ""} onClick={() => setSysSection("hotwords")}>热词搜索</li>
             <li className={sysSection === "publish" ? "selected" : ""} onClick={() => setSysSection("publish")}>发布任务</li>
             <li className={sysSection === "advisor" ? "selected" : ""} onClick={() => setSysSection("advisor")}>人工顾问</li>
@@ -1527,6 +1741,7 @@ function AdminView() {
               </div>
               <div className="button-row">
                 <button onClick={() => { const dir = findDirectory(activeDirectoryId); if (dir) openUploadModal(dir); }} disabled={!activeDirectoryId || docsBusy}>新增知识</button>
+                <button className="secondary" onClick={() => openKbQaWorkbench(activeDirectoryId)} disabled={!activeDirectoryId}>问答验证</button>
                 <button className="secondary" onClick={() => void loadDocuments(activeDirectoryId)} disabled={!activeDirectoryId || docsBusy}>刷新</button>
               </div>
             </div>
@@ -1915,12 +2130,12 @@ function AdminView() {
                       {chunkPreviewList.length ? (
                         <div className="chunk-preview-list">
                           {chunkConfigForm.chunkingMode === "PARENT_CHILD" ? (
-                            renderParentChildPreviewGroups(parentChildPreviewGroups, parentChildPreviewGroups, "segment-block clickable")
+                            renderParentChildPreviewGroups(parentChildPreviewGroups, parentChildPreviewGroups, "segment-block clickable preview-segment-card")
                           ) : (
                             chunkPreviewList.map((item, idx) => (
-                              <div key={`cp-${idx}`} className="segment-block clickable" onClick={() => setSegmentDetailModal({ title: item.title || `分片 ${idx + 1}`, content: item.content || "" })} role="button" tabIndex={0}>
+                              <div key={`cp-${idx}`} className="segment-block clickable preview-segment-card" onClick={() => setSegmentDetailModal({ title: item.title || `分片 ${idx + 1}`, content: item.content || "" })} role="button" tabIndex={0}>
                                 <div className="segment-number">{item.title || `分片 ${idx + 1}`}</div>
-                                <div className="segment-content">{item.content}</div>
+                                <div className="segment-content segment-content-clamp preview-segment-text">{item.content}</div>
                               </div>
                             ))
                           )}
@@ -1958,6 +2173,117 @@ function AdminView() {
                 </div>
               </Modal>
             )}
+          </div>
+        )}
+
+        {sysSection === "kbqa" && (
+          <div className="column">
+            <div className="section-header">
+              <div>
+                <h2>知识库问答验证</h2>
+                <p>直接使用智能客服同款 RAG 与大模型链路，验证知识库命中、回答质量和溯源效果。</p>
+              </div>
+              <div className="button-row">
+                <button className="secondary" onClick={resetKbQaSession}>新会话</button>
+                <button className="secondary" onClick={clearKbQaConversation}>清空记录</button>
+              </div>
+            </div>
+
+            <div className="param-group kb-qa-toolbar">
+              <div className="param-item">
+                <label>知识库</label>
+                <select value={kbQaForm.knowledgeBaseId} onChange={(e) => setKbQaForm({ ...kbQaForm, knowledgeBaseId: e.target.value })}>
+                  <option value="">请选择知识库</option>
+                  {directories.map((item) => (
+                    <option key={item.id} value={item.id}>{item.name}</option>
+                  ))}
+                </select>
+              </div>
+              <div className="param-item">
+                <label>sessionId</label>
+                <input value={kbQaForm.sessionId} onChange={(e) => setKbQaForm({ ...kbQaForm, sessionId: e.target.value })} />
+              </div>
+              <div className="param-item">
+                <label>userId</label>
+                <input value={kbQaForm.userId} onChange={(e) => setKbQaForm({ ...kbQaForm, userId: e.target.value })} />
+              </div>
+            </div>
+
+            <div className="kb-qa-layout">
+              <section className="kb-qa-panel">
+                <div className="list-card kb-qa-status-card">
+                  <strong>运行状态</strong>
+                  <span>{kbQaBusy ? "流式输出中" : "待命"}</span>
+                  <p>{kbQaStatus}</p>
+                </div>
+
+                <div className="kb-qa-transcript">
+                  {kbQaMessages.length ? kbQaMessages.map((item, idx) => (
+                    <article key={`kbqa-${idx}`} className={`kb-qa-message ${item.role === "user" ? "user" : "assistant"}`}>
+                      <div className="kb-qa-message-head">
+                        <strong>{item.title || (item.role === "user" ? "验证问题" : "知识库回答")}</strong>
+                        {item.role === "assistant" && typeof item.confidence === "number" && (
+                          <span>{`置信度 ${(item.confidence * 100).toFixed(0)}%`}</span>
+                        )}
+                      </div>
+                      <div className="kb-qa-message-body">{item.body || (item.streaming ? "正在生成回答..." : "（空响应）")}</div>
+                      {item.role === "assistant" && Array.isArray(item.sources) && item.sources.length > 0 && (
+                        <div className="kb-qa-inline-sources">
+                          <span>{`命中 ${item.sources.length} 条知识片段`}</span>
+                          {item.needHuman ? <span>建议转人工复核</span> : null}
+                        </div>
+                      )}
+                    </article>
+                  )) : (
+                    <div className="kb-qa-empty">选择知识库并输入问题后，这里会显示流式回答和命中溯源。</div>
+                  )}
+                </div>
+
+                <div className="kb-qa-composer">
+                  <label>验证问题</label>
+                  <textarea
+                    value={kbQaForm.question}
+                    onChange={(e) => setKbQaForm({ ...kbQaForm, question: e.target.value })}
+                    placeholder="例如：员工出差报销的发票要求是什么？"
+                  />
+                  <div className="button-row">
+                    <button onClick={() => void runKbQaValidation()} disabled={kbQaBusy}>开始验证</button>
+                  </div>
+                </div>
+              </section>
+
+              <aside className="kb-qa-side">
+                <div className="list-card">
+                  <strong>当前知识库</strong>
+                  <span>{findDirectory(kbQaForm.knowledgeBaseId)?.name || kbQaForm.knowledgeBaseId || "-"}</span>
+                  <p>{findDirectory(kbQaForm.knowledgeBaseId)?.description || "用于验证知识库问答质量、命中范围和答案稳定性。"}</p>
+                </div>
+                <div className="list-card">
+                  <strong>验证说明</strong>
+                  <span>智能客服同款模型链路</span>
+                  <p>该页直接调用 `ai-agent-service` 的流式 RAG 接口，验证结果与智能客服使用的模型和提示词保持一致。</p>
+                </div>
+                {(() => {
+                  const latestAssistant = [...kbQaMessages].reverse().find((item) => item.role === "assistant" && Array.isArray(item.sources) && item.sources.length);
+                  if (!latestAssistant) {
+                    return (
+                      <div className="list-card">
+                        <strong>命中溯源</strong>
+                        <span>暂无</span>
+                        <p>回答开始后会在这里展示最近一次命中的知识片段。</p>
+                      </div>
+                    );
+                  }
+                  return latestAssistant.sources.slice(0, 4).map((source, idx) => (
+                    <div key={`src-${idx}`} className="list-card kb-qa-source-card">
+                      <strong>{source.sourceName || "未命名知识片段"}</strong>
+                      <span>{source.pageNo != null ? `页码 ${source.pageNo}` : (source.documentId || "-")}</span>
+                      <p>{source.chunkText || "-"}</p>
+                    </div>
+                  ));
+                })()}
+              </aside>
+            </div>
           </div>
         )}
 

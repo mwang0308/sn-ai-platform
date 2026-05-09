@@ -14,6 +14,7 @@ public final class FrontIndexConfigKeys {
     public static final String SUMMARY_SENTENCE_COUNT = "summarySentenceCount";
     public static final String HYPOTHETICAL_QUESTION_COUNT = "hypotheticalQuestionCount";
     public static final String METADATA_KEYWORD_COUNT = "metadataKeywordCount";
+    public static final String VECTOR_RECALL_COUNT = "vectorRecallCount";
 
     private FrontIndexConfigKeys() {
     }

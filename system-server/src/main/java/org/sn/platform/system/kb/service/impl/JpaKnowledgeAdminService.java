@@ -590,7 +590,7 @@ public class JpaKnowledgeAdminService implements KnowledgeAdminService {
         int fileCount = documentFileRepo.findAllByDocumentIdOrderByIdDesc(docId).size();
         segmentRepo.deleteByDocumentId(docId);
         chunkRepo.deleteByDocumentId(docId);
-        chunkRuleRepo.deleteById(docId);
+        chunkRuleRepo.deleteByDocumentId(docId);
         for (KbDocumentFileEntity file : documentFileRepo.findAllByDocumentIdOrderByIdDesc(docId)) {
             documentFileStorage.delete(file);
             documentFileRepo.delete(file);
@@ -928,7 +928,7 @@ public class JpaKnowledgeAdminService implements KnowledgeAdminService {
     }
 
     private ChunkRuleSnapshot loadChunkRule(String documentId) {
-        return chunkRuleRepo.findByIdAndDeletedFalse(documentId)
+        return chunkRuleRepo.findByDocumentIdAndDeletedFalse(documentId)
                 .map(rule -> {
                     Map<String, Object> rawConfig = parseObjectMap(rule.getConfigJson());
                     return new ChunkRuleSnapshot(
@@ -951,13 +951,14 @@ public class JpaKnowledgeAdminService implements KnowledgeAdminService {
         if (documentId == null || documentId.isBlank() || frontIndexType == null) {
             return;
         }
-        KbChunkRuleEntity rule = chunkRuleRepo.findById(documentId).orElse(null);
+        KbChunkRuleEntity rule = chunkRuleRepo.findByDocumentId(documentId).orElse(null);
         Instant now = Instant.now();
         if (rule == null) {
             rule = new KbChunkRuleEntity();
-            rule.setId(documentId);
+            rule.setId("rule-" + UUID.randomUUID().toString().substring(0, 8));
             rule.setCreatedAt(now);
         }
+        rule.setDocumentId(documentId);
         rule.setRuleType(frontIndexType.name());
         Map<String, Object> payload = new java.util.LinkedHashMap<>();
         payload.put("chunkingMode", chunkingMode == null ? ChunkingMode.SIZE.name() : chunkingMode.name());

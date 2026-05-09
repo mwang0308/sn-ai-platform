@@ -107,6 +107,16 @@ spring:
 
 sn:
   ai:
+    rag:
+      vector-search-timeout-seconds: ${SN_RAG_VECTOR_SEARCH_TIMEOUT_SECONDS:6}
+      llm-timeout-seconds: ${SN_RAG_LLM_TIMEOUT_SECONDS:20}
+      prompt-source-limit: ${SN_RAG_PROMPT_SOURCE_LIMIT:0}
+      prompt-source-chunk-max-length: ${SN_RAG_PROMPT_SOURCE_CHUNK_MAX_LENGTH:0}
+    ollama:
+      client:
+        connect-timeout: ${SN_OLLAMA_CONNECT_TIMEOUT:10s}
+        read-timeout: ${SN_OLLAMA_READ_TIMEOUT:180s}
+        write-timeout: ${SN_OLLAMA_WRITE_TIMEOUT:180s}
     front-index:
       llm-enabled: ${SN_FRONT_INDEX_LLM_ENABLED:false}
   agent:
