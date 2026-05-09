@@ -101,6 +101,7 @@ public class RagAgentService {
     private final int secondPassRrfK;
     private final KnowledgeRuleProfileClient knowledgeRuleProfileClient;
     private final KnowledgeChunkClient knowledgeChunkClient;
+    private final ConversationHistoryService conversationHistoryService;
     private final ObjectMapper objectMapper;
 
     public RagAgentService(
@@ -124,6 +125,7 @@ public class RagAgentService {
             @Value("${sn.ai.rag.second-pass-rrf-k:60}") int secondPassRrfK,
             KnowledgeRuleProfileClient knowledgeRuleProfileClient,
             KnowledgeChunkClient knowledgeChunkClient,
+            ConversationHistoryService conversationHistoryService,
             ObjectMapper objectMapper
     ) {
         this.vectorStore = vectorStore;
@@ -146,6 +148,7 @@ public class RagAgentService {
         this.secondPassRrfK = Math.max(1, secondPassRrfK);
         this.knowledgeRuleProfileClient = knowledgeRuleProfileClient;
         this.knowledgeChunkClient = knowledgeChunkClient;
+        this.conversationHistoryService = conversationHistoryService;
         this.objectMapper = objectMapper;
     }
 
@@ -169,73 +172,90 @@ public class RagAgentService {
     }
 
     public void streamAnswer(RagAnswerRequest request, Consumer<RagStreamEvent> eventConsumer, Runnable completionCallback) {
-        AnswerContext context = prepareAnswerContext(request, message -> emit(eventConsumer, new RagStreamEvent(
-                "status",
-                request.sessionId(),
-                request.knowledgeBaseId(),
-                message,
-                null,
-                null,
-                null,
-                null,
-                null
-        )));
-        emit(eventConsumer, new RagStreamEvent(
-                "status",
-                request.sessionId(),
-                request.knowledgeBaseId(),
-                context.shouldSearchKb() ? context.searchingMessage() : "未提供知识库，直接生成回答...",
-                null,
-                null,
-                null,
-                null,
-                null
-        ));
-        emit(eventConsumer, new RagStreamEvent(
-                "retrieved",
-                request.sessionId(),
-                request.knowledgeBaseId(),
-                context.retrievalMessage(),
-                null,
-                null,
-                context.confidence(),
-                context.needHuman(),
-                context.sources()
-        ));
-        emit(eventConsumer, new RagStreamEvent(
-                "status",
-                request.sessionId(),
-                request.knowledgeBaseId(),
-                "开始调用大模型生成回答...",
-                null,
-                null,
-                null,
-                null,
-                null
-        ));
-        String answer = streamAnswerContent(request, context, eventConsumer);
-        emit(eventConsumer, new RagStreamEvent(
-                "complete",
-                request.sessionId(),
-                request.knowledgeBaseId(),
-                "回答生成完成。",
-                null,
-                answer,
-                context.confidence(),
-                context.needHuman(),
-                context.sources()
-        ));
-        completionCallback.run();
+        ConversationHistoryService.RagRoundPersistence round = conversationHistoryService.beginKbQaRound(request);
+        String effectiveSessionId = round.sessionId();
+        try {
+            AnswerContext context = prepareAnswerContext(request, message -> emit(eventConsumer, new RagStreamEvent(
+                    "status",
+                    effectiveSessionId,
+                    request.knowledgeBaseId(),
+                    message,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null
+            )));
+            emit(eventConsumer, new RagStreamEvent(
+                    "status",
+                    effectiveSessionId,
+                    request.knowledgeBaseId(),
+                    context.shouldSearchKb() ? context.searchingMessage() : "未提供知识库，直接生成回答...",
+                    null,
+                    null,
+                    null,
+                    null,
+                    null
+            ));
+            emit(eventConsumer, new RagStreamEvent(
+                    "retrieved",
+                    effectiveSessionId,
+                    request.knowledgeBaseId(),
+                    context.retrievalMessage(),
+                    null,
+                    null,
+                    context.confidence(),
+                    context.needHuman(),
+                    context.sources()
+            ));
+            emit(eventConsumer, new RagStreamEvent(
+                    "status",
+                    effectiveSessionId,
+                    request.knowledgeBaseId(),
+                    "开始调用大模型生成回答...",
+                    null,
+                    null,
+                    null,
+                    null,
+                    null
+            ));
+            String answer = streamAnswerContent(request, effectiveSessionId, context, eventConsumer);
+            conversationHistoryService.completeKbQaRound(
+                    effectiveSessionId,
+                    round.assistantMessageId(),
+                    answer,
+                    context.sources(),
+                    context.confidence(),
+                    context.needHuman()
+            );
+            emit(eventConsumer, new RagStreamEvent(
+                    "complete",
+                    effectiveSessionId,
+                    request.knowledgeBaseId(),
+                    "回答生成完成。",
+                    null,
+                    answer,
+                    context.confidence(),
+                    context.needHuman(),
+                    context.sources()
+            ));
+        } catch (Exception ex) {
+            conversationHistoryService.failKbQaRound(effectiveSessionId, round.assistantMessageId(), "问答失败：" + ex.getMessage());
+            throw ex;
+        } finally {
+            completionCallback.run();
+        }
     }
 
     private String streamAnswerContent(
             RagAnswerRequest request,
+            String effectiveSessionId,
             AnswerContext context,
             Consumer<RagStreamEvent> eventConsumer
     ) {
         PromptBundle prompts = buildPromptBundle(context.question(), context.sources(), message -> emit(eventConsumer, new RagStreamEvent(
                 "status",
-                request.sessionId(),
+                effectiveSessionId,
                 request.knowledgeBaseId(),
                 message,
                 null,
@@ -260,7 +280,7 @@ public class RagAgentService {
                         if (firstChunkReceived.compareAndSet(false, true)) {
                             emit(eventConsumer, new RagStreamEvent(
                                     "status",
-                                    request.sessionId(),
+                                    effectiveSessionId,
                                     request.knowledgeBaseId(),
                                     "模型开始流式输出回答...",
                                     null,
@@ -273,7 +293,7 @@ public class RagAgentService {
                         answer.append(chunk);
                         emit(eventConsumer, new RagStreamEvent(
                                 "delta",
-                                request.sessionId(),
+                                effectiveSessionId,
                                 request.knowledgeBaseId(),
                                 null,
                                 chunk,
@@ -294,7 +314,7 @@ public class RagAgentService {
                     "question", safeTrim(context.question(), 160));
             emit(eventConsumer, new RagStreamEvent(
                     "status",
-                    request.sessionId(),
+                    effectiveSessionId,
                     request.knowledgeBaseId(),
                     "模型流式输出失败，回退模板回答...",
                     null,
@@ -308,7 +328,7 @@ public class RagAgentService {
         for (String chunk : splitAnswerForSse(fallbackAnswer)) {
             emit(eventConsumer, new RagStreamEvent(
                     "delta",
-                    request.sessionId(),
+                    effectiveSessionId,
                     request.knowledgeBaseId(),
                     null,
                     chunk,
@@ -527,7 +547,7 @@ public class RagAgentService {
             emitProgress(progressConsumer, "问题改写未生成有效检索问题，跳过二次召回。");
             return List.of();
         }
-        int boostedTopK = Math.clamp(Math.max(profile.topK() * 2, 6), profile.topK(), 12);
+        int boostedTopK = Math.max(profile.topK(), Math.max(profile.topK() * 2, 6));
         int boostedCandidateK = Math.max(profile.candidateK(), Math.max(boostedTopK * 4, 24));
         Map<String, RankedDocument> fused = new LinkedHashMap<>();
         for (int queryIndex = 0; queryIndex < expandedQueries.size(); queryIndex++) {

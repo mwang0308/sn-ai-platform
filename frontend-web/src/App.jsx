@@ -14,6 +14,7 @@ const HUMAN_API = "http://localhost:7771/api/human/tickets";
 const CHAT_API = "http://localhost:7772/api/chat";
 const GATEWAY_HUMAN_API = "http://localhost:7772/api/gateway/human/tickets";
 const RAG_STREAM_API = "http://localhost:7773/api/admin/rag/stream";
+const RAG_SESSION_API = "http://localhost:7773/api/admin/rag/sessions";
 
 const normalizeKbQaText = (text) => String(text || "")
   .replace(/\r/g, "")
@@ -661,6 +662,7 @@ function AdminView() {
   const [kbQaSteps, setKbQaSteps] = useState([]);
   const [kbQaShowAllSources, setKbQaShowAllSources] = useState(false);
   const [kbQaSelectedMessageId, setKbQaSelectedMessageId] = useState("");
+  const [kbQaHistoryExpanded, setKbQaHistoryExpanded] = useState(false);
   // On refresh: keep sidebar collapsed and do not jump to config pages.
   const [sidebarOpen, setSidebarOpen] = useState({ system: false, ops: false, dirs: false });
 
@@ -1473,12 +1475,74 @@ function AdminView() {
   };
 
   const openKbQaWorkbench = (knowledgeBaseId = "") => {
+    const nextKnowledgeBaseId = knowledgeBaseId || activeDirectoryId || kbQaForm.knowledgeBaseId || directories[0]?.id || "";
     setSysSection("kbqa");
     setSidebarOpen((v) => ({ ...v, ops: true }));
     setKbQaForm((v) => ({
       ...v,
-      knowledgeBaseId: knowledgeBaseId || activeDirectoryId || v.knowledgeBaseId || directories[0]?.id || ""
+      knowledgeBaseId: nextKnowledgeBaseId
     }));
+    if (nextKnowledgeBaseId) {
+      void loadKbQaConversation(nextKnowledgeBaseId);
+    }
+  };
+
+  const loadKbQaConversation = async (knowledgeBaseId, preferredSessionId = "") => {
+    const kbId = (knowledgeBaseId || "").trim();
+    if (!kbId) {
+      setKbQaMessages([]);
+      setKbQaSelectedMessageId("");
+      setKbQaStatus("请选择知识库。");
+      return;
+    }
+    try {
+      const sessionRes = await fetch(`${RAG_SESSION_API}?knowledgeBaseId=${encodeURIComponent(kbId)}`);
+      if (!sessionRes.ok) {
+        throw new Error(await readErrorMessage(sessionRes));
+      }
+      const sessions = await sessionRes.json();
+      const targetSessionId = preferredSessionId || sessions?.[0]?.sessionId || "";
+      if (!targetSessionId) {
+        setKbQaMessages([]);
+        setKbQaSelectedMessageId("");
+        setKbQaForm((v) => ({ ...v, knowledgeBaseId: kbId, sessionId: createKbQaSessionId() }));
+        setKbQaStatus("当前知识库暂无历史问答，可直接开始新问答。");
+        setKbQaSteps([]);
+        return;
+      }
+      const historyRes = await fetch(`${RAG_SESSION_API}/${encodeURIComponent(targetSessionId)}/messages`);
+      if (!historyRes.ok) {
+        throw new Error(await readErrorMessage(historyRes));
+      }
+      const history = await historyRes.json();
+      const restoredMessages = Array.isArray(history?.messages)
+        ? history.messages.map((item) => ({
+          id: item.id || createKbQaMessageId("restored"),
+          role: String(item.role || "").toLowerCase(),
+          title: String(item.role || "").toUpperCase() === "USER" ? "问答问题" : "知识库回答",
+          body: item.content || "",
+          sources: Array.isArray(item.sources) ? item.sources : [],
+          confidence: typeof item.confidence === "number" ? item.confidence : null,
+          needHuman: !!item.needHuman,
+          streaming: String(item.status || "").toUpperCase() === "STREAMING",
+          question: item.question || ""
+        }))
+        : [];
+      const lastAssistant = [...restoredMessages].reverse().find((item) => item.role === "assistant");
+      setKbQaMessages(restoredMessages);
+      setKbQaSelectedMessageId(lastAssistant?.id || "");
+      setKbQaShowAllSources(false);
+      setKbQaHistoryExpanded(false);
+      setKbQaSteps([]);
+      setKbQaForm((v) => ({
+        ...v,
+        knowledgeBaseId: kbId,
+        sessionId: history?.session?.sessionId || targetSessionId
+      }));
+      setKbQaStatus(restoredMessages.length ? "已恢复最近会话记录。" : "当前知识库暂无历史问答，可直接开始新问答。");
+    } catch (e) {
+      setKbQaStatus(`加载历史问答失败：${e?.message || "network error"}`);
+    }
   };
 
   const clearKbQaConversation = () => {
@@ -1486,6 +1550,7 @@ function AdminView() {
     setKbQaStatus("会话已清空，可继续验证新的问题。");
     setKbQaSteps([]);
     setKbQaShowAllSources(false);
+    setKbQaHistoryExpanded(false);
     setKbQaSelectedMessageId("");
   };
 
@@ -1494,6 +1559,7 @@ function AdminView() {
     setKbQaStatus("已生成新的验证会话。");
     setKbQaSteps([]);
     setKbQaShowAllSources(false);
+    setKbQaHistoryExpanded(false);
     setKbQaSelectedMessageId("");
   };
 
@@ -1596,6 +1662,7 @@ function AdminView() {
     setKbQaStatus("正在发起知识库问答...");
     setKbQaSteps([{ id: createKbQaStepId(), type: "status", message: "正在发起知识库问答...", time: new Date().toLocaleTimeString("zh-CN", { hour12: false }) }]);
     setKbQaShowAllSources(false);
+    setKbQaHistoryExpanded(false);
     setKbQaSelectedMessageId(assistantMessageId);
     setKbQaMessages((messages) => [
       ...messages,
@@ -1692,6 +1759,20 @@ function AdminView() {
     } finally {
       setKbQaBusy(false);
     }
+  };
+
+  const handleKbQaQuestionKeyDown = (e) => {
+    if (e.key !== "Enter") {
+      return;
+    }
+    if (e.shiftKey) {
+      return;
+    }
+    e.preventDefault();
+    if (kbQaBusy) {
+      return;
+    }
+    void runKbQaValidation();
   };
 
   const kbQaAssistantMessages = kbQaMessages.filter((item) => item.role === "assistant");
@@ -2362,7 +2443,16 @@ function AdminView() {
             <div className="param-group kb-qa-toolbar">
               <div className="param-item">
                 <label>知识库</label>
-                <select value={kbQaForm.knowledgeBaseId} onChange={(e) => setKbQaForm({ ...kbQaForm, knowledgeBaseId: e.target.value })}>
+                <select
+                  value={kbQaForm.knowledgeBaseId}
+                  onChange={(e) => {
+                    const nextKnowledgeBaseId = e.target.value;
+                    setKbQaForm({ ...kbQaForm, knowledgeBaseId: nextKnowledgeBaseId });
+                    if (!kbQaBusy) {
+                      void loadKbQaConversation(nextKnowledgeBaseId);
+                    }
+                  }}
+                >
                   <option value="">请选择知识库</option>
                   {directories.map((item) => (
                     <option key={item.id} value={item.id}>{item.name}</option>
@@ -2468,24 +2558,39 @@ function AdminView() {
                         <section className="kb-qa-history">
                           <div className="kb-qa-round-head">
                             <strong>历史问答</strong>
-                            <span>{`${kbQaHistoryRounds.length} 条`}</span>
-                          </div>
-                          <div className="kb-qa-history-list">
-                            {kbQaHistoryRounds.map((round, idx) => (
+                            <div className="kb-qa-history-head-actions">
+                              <span>{`${kbQaHistoryRounds.length} 条`}</span>
                               <button
-                                key={round.id || `history-${idx}`}
                                 type="button"
-                                className={`kb-qa-history-item${kbQaSelectedAssistant?.id === round.assistant?.id ? " selected" : ""}`}
-                                onClick={() => setKbQaSelectedMessageId(round.assistant?.id || "")}
+                                className="kb-qa-history-toggle"
+                                onClick={() => setKbQaHistoryExpanded((v) => !v)}
                               >
-                                <div className="kb-qa-history-top">
-                                  <strong>{round.user?.body || "未记录问题"}</strong>
-                                  <span>{round.assistant?.streaming ? "生成中" : `命中 ${(round.assistant?.sources || []).length} 条`}</span>
-                                </div>
-                                <p>{round.assistant?.body || "暂无回答内容"}</p>
+                                {kbQaHistoryExpanded ? "收起" : "展开"}
                               </button>
-                            ))}
+                            </div>
                           </div>
+                          {kbQaHistoryExpanded ? (
+                            <div className="kb-qa-history-list">
+                              {kbQaHistoryRounds.map((round, idx) => (
+                                <button
+                                  key={round.id || `history-${idx}`}
+                                  type="button"
+                                  className={`kb-qa-history-item${kbQaSelectedAssistant?.id === round.assistant?.id ? " selected" : ""}`}
+                                  onClick={() => setKbQaSelectedMessageId(round.assistant?.id || "")}
+                                >
+                                  <div className="kb-qa-history-top">
+                                    <strong>{round.user?.body || "未记录问题"}</strong>
+                                    <span>{round.assistant?.streaming ? "生成中" : `命中 ${(round.assistant?.sources || []).length} 条`}</span>
+                                  </div>
+                                  <p>{round.assistant?.body || "暂无回答内容"}</p>
+                                </button>
+                              ))}
+                            </div>
+                          ) : (
+                            <div className="kb-qa-history-collapsed">
+                              历史记录已收起。当前区域只保留本轮问答，避免旧答案干扰查看。
+                            </div>
+                          )}
                         </section>
                       ) : null}
                     </>
@@ -2499,6 +2604,7 @@ function AdminView() {
                   <textarea
                     value={kbQaForm.question}
                     onChange={(e) => setKbQaForm({ ...kbQaForm, question: e.target.value })}
+                    onKeyDown={handleKbQaQuestionKeyDown}
                     placeholder="例如：员工出差报销的发票要求是什么？"
                   />
                   <div className="button-row">

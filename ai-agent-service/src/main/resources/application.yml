@@ -39,7 +39,7 @@ spring:
   sql:
     init:
       mode: always
-      schema-locations: classpath:db/migration/V1__init.sql,classpath:db/migration/V2__audit_columns.sql,classpath:db/migration/V3__expense_case_slots.sql,classpath:db/migration/V4__expense_case_interrupt_resume.sql
+      schema-locations: classpath:db/migration/V1__init.sql,classpath:db/migration/V2__audit_columns.sql,classpath:db/migration/V3__expense_case_slots.sql,classpath:db/migration/V4__expense_case_interrupt_resume.sql,classpath:db/migration/V5__conversation_history.sql
   ai:
     retry:
       max-attempts: 1
