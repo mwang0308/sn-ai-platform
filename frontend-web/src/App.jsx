@@ -13,6 +13,158 @@ const CHAT_API = "http://localhost:7772/api/chat";
 const GATEWAY_HUMAN_API = "http://localhost:7772/api/gateway/human/tickets";
 const RAG_STREAM_API = "http://localhost:7773/api/admin/rag/stream";
 
+const escapeHtml = (value) => String(value || "")
+  .replaceAll("&", "&amp;")
+  .replaceAll("<", "&lt;")
+  .replaceAll(">", "&gt;")
+  .replaceAll("\"", "&quot;")
+  .replaceAll("'", "&#39;");
+
+const renderInlineMarkdown = (text) => {
+  let html = escapeHtml(text || "");
+  html = html.replace(/`([^`\n]+)`/g, "<code>$1</code>");
+  html = html.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+  html = html.replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noreferrer">$1</a>');
+  return html;
+};
+
+const normalizeKbQaText = (text) => String(text || "")
+  .replace(/\r/g, "")
+  .replace(/<br\s*\/?>/gi, "\n")
+  .replace(/&nbsp;/gi, " ");
+
+const parseMarkdownTableRow = (line) => {
+  const trimmed = String(line || "").trim();
+  if (!trimmed.startsWith("|") || !trimmed.endsWith("|")) {
+    return null;
+  }
+  return trimmed
+    .slice(1, -1)
+    .split("|")
+    .map((cell) => cell.trim());
+};
+
+const isMarkdownTableSeparator = (line) => /^\|?[\s:-|]+\|?$/.test(String(line || "").trim());
+
+const renderMarkdownTable = (lines, key) => {
+  const rows = lines
+    .map(parseMarkdownTableRow)
+    .filter((row) => Array.isArray(row) && row.length > 0);
+  if (rows.length < 2) {
+    return null;
+  }
+  const [header, ...bodyRows] = rows.filter((row, idx) => idx === 0 || !isMarkdownTableSeparator(lines[idx]));
+  if (!header?.length || !bodyRows.length) {
+    return null;
+  }
+  return (
+    <div key={key} className="kb-qa-table-wrap">
+      <table className="kb-qa-table">
+        <thead>
+          <tr>
+            {header.map((cell, idx) => (
+              <th key={`${key}-th-${idx}`} dangerouslySetInnerHTML={{ __html: renderInlineMarkdown(cell) }} />
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {bodyRows.map((row, rowIdx) => (
+            <tr key={`${key}-tr-${rowIdx}`}>
+              {header.map((_, colIdx) => (
+                <td
+                  key={`${key}-td-${rowIdx}-${colIdx}`}
+                  dangerouslySetInnerHTML={{ __html: renderInlineMarkdown(row[colIdx] || "") }}
+                />
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+};
+
+const renderMarkdownBlock = (block, key) => {
+  const lines = String(block || "").split("\n").map((line) => line.trimEnd());
+  if (!lines.length) {
+    return null;
+  }
+  if (lines.length >= 2 && parseMarkdownTableRow(lines[0]) && lines.some((line) => isMarkdownTableSeparator(line))) {
+    const tableNode = renderMarkdownTable(lines, key);
+    if (tableNode) {
+      return tableNode;
+    }
+  }
+  if (lines.every((line) => /^[-*]\s+/.test(line))) {
+    return (
+      <ul key={key}>
+        {lines.map((line, idx) => (
+          <li key={`${key}-li-${idx}`} dangerouslySetInnerHTML={{ __html: renderInlineMarkdown(line.replace(/^[-*]\s+/, "")) }} />
+        ))}
+      </ul>
+    );
+  }
+  if (lines.every((line) => /^\d+\.\s+/.test(line))) {
+    return (
+      <ol key={key}>
+        {lines.map((line, idx) => (
+          <li key={`${key}-li-${idx}`} dangerouslySetInnerHTML={{ __html: renderInlineMarkdown(line.replace(/^\d+\.\s+/, "")) }} />
+        ))}
+      </ol>
+    );
+  }
+  if (lines.length === 1) {
+    const line = lines[0].trim();
+    if (/^###\s+/.test(line)) {
+      return <h5 key={key} dangerouslySetInnerHTML={{ __html: renderInlineMarkdown(line.replace(/^###\s+/, "")) }} />;
+    }
+    if (/^##\s+/.test(line)) {
+      return <h4 key={key} dangerouslySetInnerHTML={{ __html: renderInlineMarkdown(line.replace(/^##\s+/, "")) }} />;
+    }
+    if (/^#\s+/.test(line)) {
+      return <h3 key={key} dangerouslySetInnerHTML={{ __html: renderInlineMarkdown(line.replace(/^#\s+/, "")) }} />;
+    }
+  }
+  return (
+    <p key={key} dangerouslySetInnerHTML={{ __html: renderInlineMarkdown(lines.join("<br />")) }} />
+  );
+};
+
+const renderKbQaMessageBody = (text, streaming = false) => {
+  const source = normalizeKbQaText(text);
+  if (!source.trim()) {
+    return streaming ? <p>正在生成回答<span className="streaming-cursor" /></p> : <p>（空响应）</p>;
+  }
+  const segments = source.split(/```/);
+  const nodes = [];
+  segments.forEach((segment, idx) => {
+    if (idx % 2 === 1) {
+      const codeLines = segment.split("\n");
+      const firstLine = codeLines[0] || "";
+      const language = /^[a-zA-Z0-9+#._-]+$/.test(firstLine.trim()) ? firstLine.trim() : "";
+      const code = language ? codeLines.slice(1).join("\n") : segment;
+      nodes.push(
+        <pre key={`code-${idx}`} className="kb-qa-code-block">
+          {language ? <span className="kb-qa-code-lang">{language}</span> : null}
+          <code>{code.trim()}</code>
+        </pre>
+      );
+      return;
+    }
+    segment
+      .split(/\n\s*\n/)
+      .map((block) => block.trim())
+      .filter(Boolean)
+      .forEach((block, blockIdx) => {
+        nodes.push(renderMarkdownBlock(block, `block-${idx}-${blockIdx}`));
+      });
+  });
+  if (streaming) {
+    nodes.push(<span key="cursor" className="streaming-cursor" />);
+  }
+  return nodes;
+};
+
 const adminSections = [
   { key: "directory", label: "目录管理" },
   { key: "hotwords", label: "热词搜索" },
@@ -539,7 +691,7 @@ function AdminView() {
   });
   const [kbQaMessages, setKbQaMessages] = useState([]);
   const [kbQaBusy, setKbQaBusy] = useState(false);
-  const [kbQaStatus, setKbQaStatus] = useState("选择知识库并输入问题，系统会按 SSE 流式返回验证结果。");
+const [kbQaStatus, setKbQaStatus] = useState("选择知识库并输入问题，系统会按 SSE 流式返回问答结果。");
   // On refresh: keep sidebar collapsed and do not jump to config pages.
   const [sidebarOpen, setSidebarOpen] = useState({ system: false, ops: false, dirs: false });
 
@@ -1443,12 +1595,12 @@ function AdminView() {
     const userId = (kbQaForm.userId || "").trim() || "admin-validator";
     setKbQaForm((v) => ({ ...v, sessionId }));
     setKbQaBusy(true);
-    setKbQaStatus("正在发起知识库问答验证...");
+      setKbQaStatus("正在发起知识库问答...");
     setKbQaMessages((messages) => [
       ...messages,
       {
         role: "user",
-        title: "验证问题",
+          title: "问答问题",
         body: question
       },
       {
@@ -1567,7 +1719,7 @@ function AdminView() {
             <span className={`chev${sidebarOpen.ops ? "" : " closed"}`}>▾</span>
           </button>
           <ul className={`sidebar-list${sidebarOpen.ops ? "" : " collapsed"}`}>
-            <li className={sysSection === "kbqa" ? "selected" : ""} onClick={() => openKbQaWorkbench()}>知识库问答验证</li>
+          <li className={sysSection === "kbqa" ? "selected" : ""} onClick={() => openKbQaWorkbench()}>知识库问答</li>
             <li className={sysSection === "hotwords" ? "selected" : ""} onClick={() => setSysSection("hotwords")}>热词搜索</li>
             <li className={sysSection === "publish" ? "selected" : ""} onClick={() => setSysSection("publish")}>发布任务</li>
             <li className={sysSection === "advisor" ? "selected" : ""} onClick={() => setSysSection("advisor")}>人工顾问</li>
@@ -1741,7 +1893,7 @@ function AdminView() {
               </div>
               <div className="button-row">
                 <button onClick={() => { const dir = findDirectory(activeDirectoryId); if (dir) openUploadModal(dir); }} disabled={!activeDirectoryId || docsBusy}>新增知识</button>
-                <button className="secondary" onClick={() => openKbQaWorkbench(activeDirectoryId)} disabled={!activeDirectoryId}>问答验证</button>
+                    <button className="secondary" onClick={() => openKbQaWorkbench(activeDirectoryId)} disabled={!activeDirectoryId}>知识库问答</button>
                 <button className="secondary" onClick={() => void loadDocuments(activeDirectoryId)} disabled={!activeDirectoryId || docsBusy}>刷新</button>
               </div>
             </div>
@@ -2180,7 +2332,7 @@ function AdminView() {
           <div className="column">
             <div className="section-header">
               <div>
-                <h2>知识库问答验证</h2>
+                <h2>知识库问答</h2>
                 <p>直接使用智能客服同款 RAG 与大模型链路，验证知识库命中、回答质量和溯源效果。</p>
               </div>
               <div className="button-row">
@@ -2212,8 +2364,13 @@ function AdminView() {
             <div className="kb-qa-layout">
               <section className="kb-qa-panel">
                 <div className="list-card kb-qa-status-card">
-                  <strong>运行状态</strong>
-                  <span>{kbQaBusy ? "流式输出中" : "待命"}</span>
+                  <div className="kb-qa-status-head">
+                    <div>
+                      <strong>运行状态</strong>
+                      <span>{kbQaBusy ? "流式输出中" : "待命"}</span>
+                    </div>
+                    <div className={`kb-qa-status-indicator${kbQaBusy ? " active" : ""}`}>{kbQaBusy ? "Streaming" : "Ready"}</div>
+                  </div>
                   <p>{kbQaStatus}</p>
                 </div>
 
@@ -2221,12 +2378,18 @@ function AdminView() {
                   {kbQaMessages.length ? kbQaMessages.map((item, idx) => (
                     <article key={`kbqa-${idx}`} className={`kb-qa-message ${item.role === "user" ? "user" : "assistant"}`}>
                       <div className="kb-qa-message-head">
-                        <strong>{item.title || (item.role === "user" ? "验证问题" : "知识库回答")}</strong>
+                          <strong>{item.title || (item.role === "user" ? "问答问题" : "知识库回答")}</strong>
                         {item.role === "assistant" && typeof item.confidence === "number" && (
                           <span>{`置信度 ${(item.confidence * 100).toFixed(0)}%`}</span>
                         )}
                       </div>
-                      <div className="kb-qa-message-body">{item.body || (item.streaming ? "正在生成回答..." : "（空响应）")}</div>
+                      {item.role === "assistant" ? (
+                        <div className={`kb-qa-message-body kb-qa-rich-text${item.streaming ? " streaming" : ""}`}>
+                          {renderKbQaMessageBody(item.body, item.streaming)}
+                        </div>
+                      ) : (
+                        <div className="kb-qa-message-body">{item.body || "（空响应）"}</div>
+                      )}
                       {item.role === "assistant" && Array.isArray(item.sources) && item.sources.length > 0 && (
                         <div className="kb-qa-inline-sources">
                           <span>{`命中 ${item.sources.length} 条知识片段`}</span>
@@ -2240,48 +2403,74 @@ function AdminView() {
                 </div>
 
                 <div className="kb-qa-composer">
-                  <label>验证问题</label>
+                    <label>问答问题</label>
                   <textarea
                     value={kbQaForm.question}
                     onChange={(e) => setKbQaForm({ ...kbQaForm, question: e.target.value })}
                     placeholder="例如：员工出差报销的发票要求是什么？"
                   />
                   <div className="button-row">
-                    <button onClick={() => void runKbQaValidation()} disabled={kbQaBusy}>开始验证</button>
+                      <button onClick={() => void runKbQaValidation()} disabled={kbQaBusy}>开始问答</button>
                   </div>
                 </div>
               </section>
 
               <aside className="kb-qa-side">
-                <div className="list-card">
-                  <strong>当前知识库</strong>
-                  <span>{findDirectory(kbQaForm.knowledgeBaseId)?.name || kbQaForm.knowledgeBaseId || "-"}</span>
-                  <p>{findDirectory(kbQaForm.knowledgeBaseId)?.description || "用于验证知识库问答质量、命中范围和答案稳定性。"}</p>
-                </div>
-                <div className="list-card">
-                  <strong>验证说明</strong>
-                  <span>智能客服同款模型链路</span>
-                  <p>该页直接调用 `ai-agent-service` 的流式 RAG 接口，验证结果与智能客服使用的模型和提示词保持一致。</p>
-                </div>
-                {(() => {
-                  const latestAssistant = [...kbQaMessages].reverse().find((item) => item.role === "assistant" && Array.isArray(item.sources) && item.sources.length);
-                  if (!latestAssistant) {
-                    return (
-                      <div className="list-card">
-                        <strong>命中溯源</strong>
-                        <span>暂无</span>
-                        <p>回答开始后会在这里展示最近一次命中的知识片段。</p>
-                      </div>
-                    );
-                  }
-                  return latestAssistant.sources.slice(0, 4).map((source, idx) => (
-                    <div key={`src-${idx}`} className="list-card kb-qa-source-card">
-                      <strong>{source.sourceName || "未命名知识片段"}</strong>
-                      <span>{source.pageNo != null ? `页码 ${source.pageNo}` : (source.documentId || "-")}</span>
-                      <p>{source.chunkText || "-"}</p>
+                <div className="kb-qa-side-shell">
+                  <div className="kb-qa-side-card kb-qa-side-card-primary">
+                    <div className="kb-qa-side-head">
+                      <span className="kb-qa-side-kicker">Knowledge Base</span>
+                      <strong>当前知识库</strong>
                     </div>
-                  ));
-                })()}
+                    <div className="kb-qa-side-value">
+                      {findDirectory(kbQaForm.knowledgeBaseId)?.name || kbQaForm.knowledgeBaseId || "-"}
+                    </div>
+                    <p>{findDirectory(kbQaForm.knowledgeBaseId)?.description || "用于验证知识库问答质量、命中范围和答案稳定性。"}</p>
+                  </div>
+                  <div className="kb-qa-side-card">
+                    <div className="kb-qa-side-head">
+                      <span className="kb-qa-side-kicker">Flow</span>
+                      <strong>问答说明</strong>
+                    </div>
+                    <div className="kb-qa-side-badge">智能客服同款模型链路</div>
+                    <p>该页直接调用 ai-agent-service 的流式 RAG 接口，问答结果与智能客服使用的模型和提示词保持一致。</p>
+                  </div>
+                  {(() => {
+                    const latestAssistant = [...kbQaMessages].reverse().find((item) => item.role === "assistant" && Array.isArray(item.sources) && item.sources.length);
+                    return (
+                      <section className="kb-qa-side-card kb-qa-trace-card">
+                        <div className="kb-qa-side-head">
+                          <span className="kb-qa-side-kicker">Trace</span>
+                          <strong>命中溯源</strong>
+                        </div>
+                        {latestAssistant ? (
+                          <>
+                            <div className="kb-qa-trace-summary">
+                              <span className="kb-qa-side-badge">{`命中 ${latestAssistant.sources.length} 条来源`}</span>
+                              {latestAssistant.needHuman ? <span className="kb-qa-side-badge warn">建议人工复核</span> : null}
+                            </div>
+                            <div className="kb-qa-source-list">
+                              {latestAssistant.sources.slice(0, 4).map((source, idx) => (
+                                <article key={`src-${idx}`} className="kb-qa-source-card">
+                                  <div className="kb-qa-source-card-head">
+                                    <strong>{source.sourceName || "未命名知识片段"}</strong>
+                                    <span>{source.pageNo != null ? `页码 ${source.pageNo}` : (source.documentId || "-")}</span>
+                                  </div>
+                                  <p>{source.chunkText || "-"}</p>
+                                </article>
+                              ))}
+                            </div>
+                          </>
+                        ) : (
+                          <div className="kb-qa-trace-empty">
+                            <span className="kb-qa-side-badge">暂无命中</span>
+                            <p>回答开始后会在这里展示最近一次命中的知识片段。</p>
+                          </div>
+                        )}
+                      </section>
+                    );
+                  })()}
+                </div>
               </aside>
             </div>
           </div>

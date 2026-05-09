@@ -2,6 +2,7 @@ package org.sn.platform.system.kb.service;
 
 import org.sn.platform.system.kb.dto.ChunkPreviewRequest;
 import org.sn.platform.system.kb.dto.ChunkPreviewResponse;
+import org.sn.platform.system.kb.dto.ChunkTextQueryRequest;
 import org.sn.platform.system.kb.dto.CreateDirectoryRequest;
 import org.sn.platform.system.kb.dto.DirectoryDto;
 import org.sn.platform.system.kb.dto.DocumentPublishRequest;
@@ -24,6 +25,7 @@ import org.sn.platform.system.kb.dto.RetrievalStrategyDto;
 import org.sn.platform.system.kb.dto.SaveRetrievalStrategyRequest;
 import org.sn.platform.system.kb.dto.UpdateDirectoryRequest;
 import java.util.List;
+import java.util.Map;
 import org.springframework.web.multipart.MultipartFile;
 
 public interface KnowledgeAdminService {
@@ -71,6 +73,8 @@ public interface KnowledgeAdminService {
     List<DocumentSegmentDto> listDocumentSegments(String documentId);
 
     List<PreviewBlockDto> listDocumentChunks(String documentId);
+
+    Map<String, String> loadChunkTexts(ChunkTextQueryRequest request);
 
     ChunkPreviewResponse buildChunkPreview(ChunkPreviewRequest request);
 

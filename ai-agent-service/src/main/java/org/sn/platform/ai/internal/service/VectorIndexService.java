@@ -12,7 +12,6 @@ import org.sn.platform.ai.internal.dto.index.IndexChunkDto;
 import org.sn.platform.ai.internal.dto.index.PublishTaskIndexRequest;
 import org.sn.platform.ai.internal.dto.index.PublishTaskIndexResponse;
 import org.sn.platform.ai.internal.service.index.PublishIndexChunkStrategy;
-import org.sn.platform.common.kb.FrontIndexRuleType;
 import org.springframework.ai.document.Document;
 import org.springframework.ai.vectorstore.VectorStore;
 import org.springframework.ai.vectorstore.filter.FilterExpressionBuilder;
@@ -89,8 +88,6 @@ public class VectorIndexService {
             if (chunk.metadata() != null && !chunk.metadata().isEmpty()) {
                 metadata.putAll(chunk.metadata());
             }
-            sanitizeMetadataByRuleType(metadata, request.chunkRuleType());
-
             // 使用 chunkId 作为 Document.id，便于后续按 id 删除/重建索引。
             docs.add(new Document(chunk.chunkId(), chunk.chunkText(), metadata));
         }
@@ -148,14 +145,5 @@ public class VectorIndexService {
             return;
         }
         map.put(key, value);
-    }
-
-    private static void sanitizeMetadataByRuleType(Map<String, Object> metadata, String chunkRuleType) {
-        if (metadata == null || metadata.isEmpty()) {
-            return;
-        }
-        if (FrontIndexRuleType.PARENT_CHILD.name().equalsIgnoreCase(chunkRuleType)) {
-            metadata.remove(META_PARENT_TEXT);
-        }
     }
 }

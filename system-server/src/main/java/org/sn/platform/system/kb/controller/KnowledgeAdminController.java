@@ -2,6 +2,7 @@ package org.sn.platform.system.kb.controller;
 
 import org.sn.platform.system.kb.dto.ChunkPreviewRequest;
 import org.sn.platform.system.kb.dto.ChunkPreviewResponse;
+import org.sn.platform.system.kb.dto.ChunkTextQueryRequest;
 import org.sn.platform.system.kb.dto.CreateDirectoryRequest;
 import org.sn.platform.system.kb.dto.DirectoryDto;
 import org.sn.platform.system.kb.dto.DocumentPublishRequest;
@@ -25,6 +26,7 @@ import org.sn.platform.system.kb.dto.SaveRetrievalStrategyRequest;
 import org.sn.platform.system.kb.service.KnowledgeAdminService;
 import jakarta.validation.Valid;
 import java.util.List;
+import java.util.Map;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ContentDisposition;
 import org.springframework.http.HttpHeaders;
@@ -188,6 +190,11 @@ public class KnowledgeAdminController {
     @GetMapping("/documents/{documentId}/chunks")
     public List<org.sn.platform.system.kb.dto.PreviewBlockDto> listDocumentChunks(@PathVariable String documentId) {
         return knowledgeAdminService.listDocumentChunks(documentId);
+    }
+
+    @PostMapping("/internal/chunks/texts")
+    public Map<String, String> loadChunkTexts(@Valid @RequestBody ChunkTextQueryRequest request) {
+        return knowledgeAdminService.loadChunkTexts(request);
     }
 
     @PostMapping("/documents/chunk-preview")

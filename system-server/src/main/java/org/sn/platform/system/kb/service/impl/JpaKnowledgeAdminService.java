@@ -54,6 +54,7 @@ import org.sn.platform.common.mq.KbPublishIndexMessage;
 import org.sn.platform.common.mq.KbPublishMqConstants;
 import org.sn.platform.system.kb.dto.ChunkPreviewRequest;
 import org.sn.platform.system.kb.dto.ChunkPreviewResponse;
+import org.sn.platform.system.kb.dto.ChunkTextQueryRequest;
 import org.sn.platform.system.kb.dto.ChunkingMode;
 import org.sn.platform.system.kb.dto.ChunkRuleType;
 import org.sn.platform.system.kb.dto.CreateDirectoryRequest;
@@ -528,6 +529,19 @@ public class JpaKnowledgeAdminService implements KnowledgeAdminService {
             ));
             i++;
         }
+        return out;
+    }
+
+    @Override
+    public Map<String, String> loadChunkTexts(ChunkTextQueryRequest request) {
+        if (request == null || request.chunkIds() == null || request.chunkIds().isEmpty()) {
+            return Map.of();
+        }
+        Map<String, String> out = new java.util.LinkedHashMap<>();
+        chunkRepo.findAllById(request.chunkIds()).stream()
+                .filter(Objects::nonNull)
+                .filter(chunk -> !chunk.isDeleted())
+                .forEach(chunk -> out.put(chunk.getId(), chunk.getChunkText() == null ? "" : chunk.getChunkText()));
         return out;
     }
 

@@ -110,8 +110,14 @@ sn:
     rag:
       vector-search-timeout-seconds: ${SN_RAG_VECTOR_SEARCH_TIMEOUT_SECONDS:6}
       llm-timeout-seconds: ${SN_RAG_LLM_TIMEOUT_SECONDS:20}
+      stream-idle-timeout-seconds: ${SN_RAG_STREAM_IDLE_TIMEOUT_SECONDS:90}
       prompt-source-limit: ${SN_RAG_PROMPT_SOURCE_LIMIT:0}
       prompt-source-chunk-max-length: ${SN_RAG_PROMPT_SOURCE_CHUNK_MAX_LENGTH:0}
+      second-pass-enabled: ${SN_RAG_SECOND_PASS_ENABLED:true}
+      second-pass-low-confidence-threshold: ${SN_RAG_SECOND_PASS_LOW_CONFIDENCE_THRESHOLD:0.5}
+      second-pass-max-queries: ${SN_RAG_SECOND_PASS_MAX_QUERIES:4}
+      second-pass-rrf-k: ${SN_RAG_SECOND_PASS_RRF_K:60}
+      llm-query-rewrite-enabled: ${SN_RAG_LLM_QUERY_REWRITE_ENABLED:true}
     ollama:
       client:
         connect-timeout: ${SN_OLLAMA_CONNECT_TIMEOUT:10s}

@@ -1,17 +1,22 @@
 package org.sn.platform.ai.internal.service;
 
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.time.Duration;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.sn.platform.ai.internal.dto.RagAnswerRequest;
@@ -26,6 +31,7 @@ import org.springframework.ai.vectorstore.SearchRequest;
 import org.springframework.ai.vectorstore.VectorStore;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
+import reactor.core.publisher.Flux;
 
 import static org.sn.platform.ai.internal.service.KnowledgeRuleProfileClient.KnowledgeSearchProfile;
 import static org.sn.platform.ai.internal.service.VectorIndexService.META_CHUNK_RULE_TYPE;
@@ -41,31 +47,88 @@ import static org.sn.platform.ai.internal.service.VectorIndexService.META_SOURCE
 public class RagAgentService {
 
     private static final Logger log = LoggerFactory.getLogger(RagAgentService.class);
+    private static final List<String> QUERY_PREFIX_PATTERNS = List.of(
+            "请问",
+            "麻烦问一下",
+            "帮我看下",
+            "帮我查下",
+            "想问一下",
+            "我想问一下",
+            "咨询一下",
+            "我想咨询一下"
+    );
+    private static final List<String> QUERY_SUFFIX_PATTERNS = List.of(
+            "是什么",
+            "是啥",
+            "是什么意思",
+            "有哪些",
+            "有哪几种",
+            "怎么操作",
+            "怎么处理",
+            "怎么走",
+            "怎么弄",
+            "怎么办",
+            "如何操作",
+            "如何处理",
+            "如何办理",
+            "需要什么",
+            "要什么材料",
+            "吗",
+            "呢"
+    );
+    private static final LinkedHashSet<String> QUERY_STOP_TERMS = new LinkedHashSet<>(List.of(
+            "请问", "帮忙", "帮我", "看下", "查下", "咨询", "一下", "一下子", "什么", "哪个", "哪些",
+            "怎么", "如何", "是否", "有无", "有没有", "吗", "呢", "呀", "啊", "吧"
+    ));
 
     private final Optional<VectorStore> vectorStore;
     private final int vectorSearchTimeoutSeconds;
     private final ChatClient chatClient;
     private final int llmTimeoutSeconds;
+    private final int streamIdleTimeoutSeconds;
     private final int promptSourceLimit;
     private final int promptSourceChunkMaxLength;
+    private final boolean secondPassEnabled;
+    private final double secondPassLowConfidenceThreshold;
+    private final int secondPassMaxQueries;
+    private final boolean llmQueryRewriteEnabled;
+    private final int secondPassRrfK;
     private final KnowledgeRuleProfileClient knowledgeRuleProfileClient;
+    private final KnowledgeChunkClient knowledgeChunkClient;
+    private final ObjectMapper objectMapper;
 
     public RagAgentService(
             Optional<VectorStore> vectorStore,
             ChatClient.Builder chatClientBuilder,
             @Value("${sn.ai.rag.vector-search-timeout-seconds:6}") int vectorSearchTimeoutSeconds,
             @Value("${sn.ai.rag.llm-timeout-seconds:20}") int llmTimeoutSeconds,
+            @Value("${sn.ai.rag.stream-idle-timeout-seconds:90}") int streamIdleTimeoutSeconds,
             @Value("${sn.ai.rag.prompt-source-limit:0}") int promptSourceLimit,
             @Value("${sn.ai.rag.prompt-source-chunk-max-length:0}") int promptSourceChunkMaxLength,
-            KnowledgeRuleProfileClient knowledgeRuleProfileClient
+            @Value("${sn.ai.rag.second-pass-enabled:true}") boolean secondPassEnabled,
+            @Value("${sn.ai.rag.second-pass-low-confidence-threshold:0.45}") double secondPassLowConfidenceThreshold,
+            @Value("${sn.ai.rag.second-pass-max-queries:4}") int secondPassMaxQueries,
+            @Value("${sn.ai.rag.llm-query-rewrite-enabled:true}") boolean llmQueryRewriteEnabled,
+            @Value("${sn.ai.rag.second-pass-rrf-k:60}") int secondPassRrfK,
+            KnowledgeRuleProfileClient knowledgeRuleProfileClient,
+            KnowledgeChunkClient knowledgeChunkClient,
+            ObjectMapper objectMapper
     ) {
         this.vectorStore = vectorStore;
         this.chatClient = chatClientBuilder.build();
         this.vectorSearchTimeoutSeconds = Math.max(1, vectorSearchTimeoutSeconds);
         this.llmTimeoutSeconds = Math.max(1, llmTimeoutSeconds);
+        this.streamIdleTimeoutSeconds = Math.max(1, streamIdleTimeoutSeconds);
         this.promptSourceLimit = promptSourceLimit;
         this.promptSourceChunkMaxLength = promptSourceChunkMaxLength;
+        this.secondPassEnabled = secondPassEnabled;
+        this.secondPassLowConfidenceThreshold = clamp01(secondPassLowConfidenceThreshold);
+        this.secondPassMaxQueries = Math.max(1, secondPassMaxQueries);
+        this.llmQueryRewriteEnabled = llmQueryRewriteEnabled;
+        this.secondPassRrfK = Math.max(1, secondPassRrfK);
         this.knowledgeRuleProfileClient = knowledgeRuleProfileClient;
+        this.knowledgeChunkClient = knowledgeChunkClient;
+        this.objectMapper = objectMapper;
     }
 
     public RagAnswerResponse answer(RagAnswerRequest request) {
@@ -110,21 +173,18 @@ public class RagAgentService {
                 context.needHuman(),
                 context.sources()
         ));
-
-        String answer = generateAnswer(context.question(), context.sources());
-        for (String chunk : splitAnswerForSse(answer)) {
-            emit(eventConsumer, new RagStreamEvent(
-                    "delta",
-                    request.sessionId(),
-                    request.knowledgeBaseId(),
-                    null,
-                    chunk,
-                    null,
-                    null,
-                    null,
-                    null
-            ));
-        }
+        emit(eventConsumer, new RagStreamEvent(
+                "status",
+                request.sessionId(),
+                request.knowledgeBaseId(),
+                "开始调用大模型生成回答...",
+                null,
+                null,
+                null,
+                null,
+                null
+        ));
+        String answer = streamAnswerContent(request, context, eventConsumer);
         emit(eventConsumer, new RagStreamEvent(
                 "complete",
                 request.sessionId(),
@@ -137,6 +197,87 @@ public class RagAgentService {
                 context.sources()
         ));
         completionCallback.run();
+    }
+
+    private String streamAnswerContent(
+            RagAnswerRequest request,
+            AnswerContext context,
+            Consumer<RagStreamEvent> eventConsumer
+    ) {
+        PromptBundle prompts = buildPromptBundle(context.question(), context.sources());
+        StringBuilder answer = new StringBuilder();
+        AtomicBoolean firstChunkReceived = new AtomicBoolean(false);
+        try {
+            Flux<String> contentFlux = chatClient.prompt()
+                    .system(prompts.systemPrompt())
+                    .user(prompts.userPrompt())
+                    .stream()
+                    .content()
+                    .timeout(Duration.ofSeconds(streamIdleTimeoutSeconds));
+            contentFlux.doOnNext(chunk -> {
+                        if (!StringUtils.hasText(chunk)) {
+                            return;
+                        }
+                        if (firstChunkReceived.compareAndSet(false, true)) {
+                            emit(eventConsumer, new RagStreamEvent(
+                                    "status",
+                                    request.sessionId(),
+                                    request.knowledgeBaseId(),
+                                    "模型开始流式输出回答...",
+                                    null,
+                                    null,
+                                    null,
+                                    null,
+                                    null
+                            ));
+                        }
+                        answer.append(chunk);
+                        emit(eventConsumer, new RagStreamEvent(
+                                "delta",
+                                request.sessionId(),
+                                request.knowledgeBaseId(),
+                                null,
+                                chunk,
+                                null,
+                                null,
+                                null,
+                                null
+                        ));
+                    })
+                    .blockLast();
+            if (StringUtils.hasText(answer.toString())) {
+                return answer.toString().trim();
+            }
+        } catch (Exception ex) {
+            log.warn("[RagAgent] 流式生成失败，回退普通生成 error={} idleTimeoutSeconds={} question={}",
+                    ex.getMessage(), streamIdleTimeoutSeconds, safeTrim(context.question(), 160));
+            emit(eventConsumer, new RagStreamEvent(
+                    "status",
+                    request.sessionId(),
+                    request.knowledgeBaseId(),
+                    "模型流式输出失败，回退模板回答...",
+                    null,
+                    null,
+                    null,
+                    null,
+                    null
+            ));
+        }
+        String fallbackAnswer = buildTemplateFallback(context.question(), context.sources());
+        for (String chunk : splitAnswerForSse(fallbackAnswer)) {
+            emit(eventConsumer, new RagStreamEvent(
+                    "delta",
+                    request.sessionId(),
+                    request.knowledgeBaseId(),
+                    null,
+                    chunk,
+                    null,
+                    null,
+                    null,
+                    null
+            ));
+        }
+        return fallbackAnswer;
     }
 
     private AnswerContext prepareAnswerContext(RagAnswerRequest request) {
@@ -159,8 +300,18 @@ public class RagAgentService {
                 request.sessionId(), shouldSearchKb, profile.mixedRuleTypes(), profile.fileRetrievalMode(), profile.chunkConfig());
 
         List<Document> retrieved = shouldSearchKb ? similaritySearchWithTimeout(question, request.sessionId(), profile) : List.of();
-        List<RagSource> sources = buildSources(retrieved);
+        boolean secondPassUsed = false;
         Double bestScore = bestScore(retrieved);
+        if (shouldTriggerSecondPass(shouldSearchKb, retrieved, bestScore)) {
+            List<Document> secondPassDocs = secondPassRetrieve(question, request.sessionId(), profile);
+            if (!secondPassDocs.isEmpty()) {
+                retrieved = secondPassDocs;
+                bestScore = bestScore(retrieved);
+                secondPassUsed = true;
+            }
+        }
+        Map<String, String> parentChunkTextMap = loadParentChunkTextMap(retrieved);
+        List<RagSource> sources = buildSources(retrieved, parentChunkTextMap);
         boolean looksLikeComplaint = containsAny(question, "投诉", "不满", "生气", "急", "马上", "立刻", "紧急");
         boolean kbLowConfidence = shouldSearchKb && !retrieved.isEmpty() && bestScore != null && bestScore < 0.40;
         boolean needHuman = looksLikeComplaint;
@@ -184,13 +335,21 @@ public class RagAgentService {
         if (!shouldSearchKb) {
             retrievalMessage = "未提供知识库，直接生成回答。";
         } else if (sources.isEmpty()) {
-            retrievalMessage = "知识库未命中有效片段，开始基于通用能力补全回答。";
+            retrievalMessage = secondPassUsed
+                    ? "知识库首轮与二次召回均未命中有效片段，开始基于通用能力补全回答。"
+                    : "知识库未命中有效片段，开始基于通用能力补全回答。";
         } else if (profile.mixedRuleTypes()) {
-            retrievalMessage = "已按混合前索引规则命中知识片段，开始润色回答。";
+            retrievalMessage = secondPassUsed
+                    ? "已按混合前索引规则完成二次召回并命中知识片段，开始润色回答。"
+                    : "已按混合前索引规则命中知识片段，开始润色回答。";
         } else if (StringUtils.hasText(profile.frontIndexType())) {
-            retrievalMessage = "已按前索引规则 " + profile.frontIndexType() + " 命中知识片段，开始润色回答。";
+            retrievalMessage = secondPassUsed
+                    ? "已按前索引规则 " + profile.frontIndexType() + " 完成二次召回并命中知识片段，开始润色回答。"
+                    : "已按前索引规则 " + profile.frontIndexType() + " 命中知识片段，开始润色回答。";
         } else {
-            retrievalMessage = "已命中知识片段，开始润色回答。";
+            retrievalMessage = secondPassUsed
+                    ? "已完成二次召回并命中知识片段，开始润色回答。"
+                    : "已命中知识片段，开始润色回答。";
         }
 
         return new AnswerContext(
@@ -206,6 +365,16 @@ public class RagAgentService {
     }
 
     private List<Document> similaritySearchWithTimeout(String question, String sessionId, KnowledgeSearchProfile profile) {
+        return similaritySearchWithTimeout(question, sessionId, profile, profile.topK(), profile.candidateK());
+    }
+
+    private List<Document> similaritySearchWithTimeout(
+            String question,
+            String sessionId,
+            KnowledgeSearchProfile profile,
+            int topKLimit,
+            int candidateKLimit
+    ) {
         if (vectorStore.isEmpty()) {
             return List.of();
         }
@@ -214,10 +383,10 @@ public class RagAgentService {
                 List<Document> candidates = vectorStore.get().similaritySearch(
                         SearchRequest.builder()
                                 .query(question)
-                                .topK(Math.max(profile.candidateK(), profile.topK()))
+                                .topK(Math.max(candidateKLimit, topKLimit))
                                 .build()
                 );
-                return filterRetrievedDocuments(candidates, profile);
+                return filterRetrievedDocuments(candidates, profile, topKLimit);
             });
             return future.get(vectorSearchTimeoutSeconds, TimeUnit.SECONDS);
         } catch (TimeoutException ex) {
@@ -241,7 +410,7 @@ public class RagAgentService {
         }
     }
 
-    private List<Document> filterRetrievedDocuments(List<Document> candidates, KnowledgeSearchProfile profile) {
+    private List<Document> filterRetrievedDocuments(List<Document> candidates, KnowledgeSearchProfile profile, int topKLimit) {
         if (candidates == null || candidates.isEmpty()) {
             return List.of();
         }
@@ -254,11 +423,333 @@ public class RagAgentService {
                 continue;
             }
             filtered.add(doc);
-            if (filtered.size() >= profile.topK()) {
+            if (filtered.size() >= topKLimit) {
                 break;
             }
         }
         return filtered;
+    }
+
+    private boolean shouldTriggerSecondPass(boolean shouldSearchKb, List<Document> retrieved, Double bestScore) {
+        if (!secondPassEnabled || !shouldSearchKb) {
+            return false;
+        }
+        if (retrieved == null || retrieved.isEmpty()) {
+            return true;
+        }
+        return bestScore != null && bestScore < secondPassLowConfidenceThreshold;
+    }
+
+    private List<Document> secondPassRetrieve(String question, String sessionId, KnowledgeSearchProfile profile) {
+        List<String> expandedQueries = buildExpandedQueries(question);
+        if (expandedQueries.isEmpty()) {
+            return List.of();
+        }
+        int boostedTopK = Math.clamp(Math.max(profile.topK() * 2, 6), profile.topK(), 12);
+        int boostedCandidateK = Math.max(profile.candidateK(), Math.max(boostedTopK * 4, 24));
+        Map<String, RankedDocument> fused = new LinkedHashMap<>();
+        for (int queryIndex = 0; queryIndex < expandedQueries.size(); queryIndex++) {
+            String query = expandedQueries.get(queryIndex);
+            List<Document> rawDocs = similaritySearchWithTimeout(query, sessionId, profile, boostedTopK, boostedCandidateK);
+            List<Document> docs = deduplicateRetrievedDocuments(rawDocs, profile);
+            log.info("[RagAgent] 二次召回检索 sessionId={} queryIndex={} query={} rawHits={} dedupHits={}",
+                    sessionId, queryIndex + 1, safeTrim(query, 120), rawDocs.size(), docs.size());
+            for (int rank = 0; rank < docs.size(); rank++) {
+                final int currentRank = rank;
+                Document doc = docs.get(rank);
+                String key = buildRetrievalKey(doc);
+                fused.compute(key, (ignored, existing) -> mergeRankedDocument(existing, doc, currentRank));
+            }
+        }
+        List<Document> docs = fused.values().stream()
+                .sorted(Comparator.comparing(RankedDocument::fusedScore).reversed()
+                        .thenComparing(item -> item.bestVectorScore() == null ? Double.NEGATIVE_INFINITY : item.bestVectorScore(),
+                                Comparator.reverseOrder()))
+                .limit(profile.topK())
+                .map(RankedDocument::document)
+                .toList();
+        return deduplicateRetrievedDocuments(docs, profile);
+    }
+
+    private List<Document> deduplicateRetrievedDocuments(List<Document> docs, KnowledgeSearchProfile profile) {
+        if (docs == null || docs.isEmpty()) {
+            return List.of();
+        }
+        if (profile != null && FrontIndexRuleType.PARENT_CHILD.name().equalsIgnoreCase(profile.frontIndexType())) {
+            return deduplicateParentChildDocuments(docs);
+        }
+        Map<String, Document> dedup = new LinkedHashMap<>();
+        for (Document doc : docs) {
+            String key = buildRetrievalKey(doc);
+            Document existing = dedup.get(key);
+            if (existing == null || compareScore(doc.getScore(), existing.getScore()) > 0) {
+                dedup.put(key, doc);
+            }
+        }
+        return dedup.values().stream()
+                .sorted(Comparator.comparing(
+                        (Document item) -> item.getScore() == null ? Double.NEGATIVE_INFINITY : item.getScore())
+                        .reversed())
+                .toList();
+    }
+
+    private List<Document> deduplicateParentChildDocuments(List<Document> docs) {
+        Map<String, Document> dedup = new LinkedHashMap<>();
+        for (Document doc : docs) {
+            String parentChunkId = asString(doc.getMetadata().get(META_PARENT_CHUNK_ID));
+            String key = StringUtils.hasText(parentChunkId)
+                    ? parentChunkId
+                    : buildRetrievalKey(doc);
+            Document existing = dedup.get(key);
+            if (existing == null || compareScore(doc.getScore(), existing.getScore()) > 0) {
+                dedup.put(key, doc);
+            }
+        }
+        return dedup.values().stream()
+                .sorted(Comparator.comparing(
+                        (Document item) -> item.getScore() == null ? Double.NEGATIVE_INFINITY : item.getScore())
+                        .reversed())
+                .toList();
+    }
+
+    private RankedDocument mergeRankedDocument(RankedDocument existing, Document doc, int rank) {
+        double rrfScore = 1.0d / (secondPassRrfK + rank + 1);
+        if (existing == null) {
+            return new RankedDocument(doc, rrfScore, doc.getScore(), 1);
+        }
+        Document preferred = compareScore(doc.getScore(), existing.bestVectorScore()) > 0 ? doc : existing.document();
+        return new RankedDocument(
+                preferred,
+                existing.fusedScore() + rrfScore,
+                maxScore(existing.bestVectorScore(), doc.getScore()),
+                existing.hitQueryCount() + 1
+        );
+    }
+
+    private Double maxScore(Double left, Double right) {
+        if (left == null) {
+            return right;
+        }
+        if (right == null) {
+            return left;
+        }
+        return Math.max(left, right);
+    }
+
+    private List<String> buildExpandedQueries(String question) {
+        List<String> llmQueries = rewriteQueriesByLlm(question);
+        if (!llmQueries.isEmpty()) {
+            return llmQueries;
+        }
+        return buildExpandedQueriesByRule(question);
+    }
+
+    private List<String> buildExpandedQueriesByRule(String question) {
+        if (!StringUtils.hasText(question)) {
+            return List.of();
+        }
+        LinkedHashSet<String> queries = new LinkedHashSet<>();
+        String normalized = normalizeQuestion(question);
+        queries.add(normalized);
+
+        String subject = extractQuerySubject(normalized);
+        if (StringUtils.hasText(subject) && !subject.equals(normalized)) {
+            queries.add(subject);
+        }
+
+        String keywordQuery = extractKeywordQuery(subject);
+        if (StringUtils.hasText(keywordQuery) && !keywordQuery.equals(subject)) {
+            queries.add(keywordQuery);
+        }
+
+        for (String template : buildIntentTemplates(normalized, firstNonBlank(keywordQuery, subject))) {
+            if (StringUtils.hasText(template)) {
+                queries.add(template);
+            }
+        }
+
+        return queries.stream()
+                .filter(StringUtils::hasText)
+                .map(RagAgentService::normalizeSpaces)
+                .filter(StringUtils::hasText)
+                .limit(secondPassMaxQueries)
+                .toList();
+    }
+
+    private List<String> rewriteQueriesByLlm(String question) {
+        if (!llmQueryRewriteEnabled || !StringUtils.hasText(question)) {
+            return List.of();
+        }
+        String systemPrompt = """
+                你是企业知识库检索改写器。
+                任务：把用户问题改写成更适合知识库检索的查询短语。
+
+                要求：
+                1. 输出 JSON
+                2. 字段名固定为 queries
+                3. queries 是字符串数组，返回 2 到 4 条
+                4. 每条 query 保留原问题的业务主体、术语、流程对象、单据对象
+                5. 不要编造答案，不要解释，不要输出 markdown
+                6. query 应偏向检索表达，例如“差旅报销 发票要求”“采购申请 流程”
+
+                JSON 格式：
+                {"queries":["q1","q2","q3"]}
+                """;
+        String userPrompt = "用户问题：\n" + question;
+        try {
+            String raw = callModelWithTimeout(systemPrompt, userPrompt);
+            List<String> parsed = parseRewriteQueries(raw);
+            if (!parsed.isEmpty()) {
+                return parsed;
+            }
+        } catch (Exception ex) {
+            log.warn("[RagAgent] LLM query rewrite 失败，回退规则改写 error={} question={}",
+                    ex.getMessage(), safeTrim(question, 160));
+        }
+        return List.of();
+    }
+
+    private List<String> parseRewriteQueries(String raw) {
+        if (!StringUtils.hasText(raw)) {
+            return List.of();
+        }
+        LinkedHashSet<String> queries = new LinkedHashSet<>();
+        try {
+            JsonNode root = objectMapper.readTree(extractJsonObject(raw));
+            JsonNode queryNode = root.get("queries");
+            if (queryNode != null && queryNode.isArray()) {
+                for (JsonNode item : queryNode) {
+                    if (item != null && item.isTextual()) {
+                        String value = normalizeSpaces(item.asText());
+                        if (StringUtils.hasText(value)) {
+                            queries.add(value);
+                        }
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+            // fall back to empty
+        }
+        return queries.stream().limit(secondPassMaxQueries).toList();
+    }
+
+    private String extractKeywordQuery(String question) {
+        if (!StringUtils.hasText(question)) {
+            return "";
+        }
+        String cleaned = question
+                .replaceAll("[,，。.!！？?、:/\\\\()（）\\[\\]{}\"'“”‘’]", " ")
+                .replaceAll("\\s+", " ")
+                .trim();
+        if (!StringUtils.hasText(cleaned)) {
+            return "";
+        }
+        String[] rawTokens = cleaned.split("\\s+");
+        LinkedHashSet<String> tokens = new LinkedHashSet<>();
+        for (String token : rawTokens) {
+            String value = normalizeSpaces(token);
+            if (!StringUtils.hasText(value) || value.length() <= 1) {
+                continue;
+            }
+            if (QUERY_STOP_TERMS.contains(value)) {
+                continue;
+            }
+            tokens.add(value);
+            if (tokens.size() >= 6) {
+                break;
+            }
+        }
+        return String.join(" ", tokens);
+    }
+
+    private String extractQuerySubject(String normalizedQuestion) {
+        if (!StringUtils.hasText(normalizedQuestion)) {
+            return "";
+        }
+        String subject = normalizedQuestion;
+        for (String prefix : QUERY_PREFIX_PATTERNS) {
+            if (subject.startsWith(prefix)) {
+                subject = subject.substring(prefix.length()).trim();
+            }
+        }
+        for (String suffix : QUERY_SUFFIX_PATTERNS) {
+            if (subject.endsWith(suffix)) {
+                subject = subject.substring(0, subject.length() - suffix.length()).trim();
+            }
+        }
+        subject = subject.replaceAll("^(关于|针对)", "").trim();
+        subject = subject.replaceAll("(相关|方面)$", "").trim();
+        return normalizeSpaces(subject);
+    }
+
+    private List<String> buildIntentTemplates(String normalizedQuestion, String subject) {
+        if (!StringUtils.hasText(subject)) {
+            return List.of();
+        }
+        List<String> templates = new ArrayList<>();
+        if (containsAny(normalizedQuestion, "怎么", "如何", "步骤", "流程", "办理", "操作")) {
+            templates.add(subject + " 流程");
+            templates.add(subject + " 操作步骤");
+            templates.add(subject + " 办理说明");
+        }
+        if (containsAny(normalizedQuestion, "是什么", "含义", "定义", "说明")) {
+            templates.add(subject + " 定义");
+            templates.add(subject + " 说明");
+            templates.add(subject + " 规则说明");
+        }
+        if (containsAny(normalizedQuestion, "需要", "材料", "条件", "要求", "准备")) {
+            templates.add(subject + " 要求");
+            templates.add(subject + " 所需材料");
+            templates.add(subject + " 条件");
+        }
+        if (containsAny(normalizedQuestion, "谁", "哪里", "联系", "负责人")) {
+            templates.add(subject + " 联系方式");
+            templates.add(subject + " 负责人");
+        }
+        if (containsAny(normalizedQuestion, "多久", "时间", "时效")) {
+            templates.add(subject + " 时效");
+            templates.add(subject + " 时间要求");
+        }
+        if (templates.isEmpty()) {
+            templates.add(subject + " 规则");
+            templates.add(subject + " 说明");
+        }
+        return templates;
+    }
+
+    private String normalizeQuestion(String question) {
+        return normalizeSpaces(question)
+                .replace('？', ' ')
+                .replace('?', ' ')
+                .trim();
+    }
+
+    private String buildRetrievalKey(Document doc) {
+        String chunkRuleType = asString(doc.getMetadata().get(META_CHUNK_RULE_TYPE));
+        if (isParentChildRule(chunkRuleType)) {
+            String parentChunkId = asString(doc.getMetadata().get(META_PARENT_CHUNK_ID));
+            if (StringUtils.hasText(parentChunkId)) {
+                return "parent::" + parentChunkId;
+            }
+        }
+        String sourceChunkId = asString(doc.getMetadata().get(VectorIndexService.META_SOURCE_CHUNK_ID));
+        if (StringUtils.hasText(sourceChunkId)) {
+            return "source::" + sourceChunkId;
+        }
+        String chunkId = asString(doc.getMetadata().get(VectorIndexService.META_CHUNK_ID));
+        if (StringUtils.hasText(chunkId)) {
+            return "chunk::" + chunkId;
+        }
+        String documentId = asString(doc.getMetadata().get(META_DOCUMENT_ID));
+        String sourceName = asString(doc.getMetadata().get(META_SOURCE_NAME));
+        String textKey = safeTrim(resolveSourceChunkText(doc, Map.of()), 64);
+        return firstNonBlank(documentId, firstNonBlank(sourceName, "")) + "::" + textKey;
+    }
+
+    private static int compareScore(Double current, Double existing) {
+        double left = current == null ? Double.NEGATIVE_INFINITY : current;
+        double right = existing == null ? Double.NEGATIVE_INFINITY : existing;
+        return Double.compare(left, right);
     }
 
     private boolean matchesKnowledgeBase(Document doc, String knowledgeBaseId) {
@@ -281,26 +772,51 @@ public class RagAgentService {
         return profile.frontIndexType().equalsIgnoreCase(chunkRuleType);
     }
 
-    private List<RagSource> buildSources(List<Document> docs) {
+    private Map<String, String> loadParentChunkTextMap(List<Document> docs) {
+        if (docs == null || docs.isEmpty()) {
+            return Map.of();
+        }
+        LinkedHashSet<String> parentChunkIds = new LinkedHashSet<>();
+        for (Document doc : docs) {
+            if (doc == null) {
+                continue;
+            }
+            String chunkRuleType = asString(doc.getMetadata().get(META_CHUNK_RULE_TYPE));
+            if (!isParentChildRule(chunkRuleType)) {
+                continue;
+            }
+            String parentChunkId = asString(doc.getMetadata().get(META_PARENT_CHUNK_ID));
+            if (StringUtils.hasText(parentChunkId)) {
+                parentChunkIds.add(parentChunkId);
+            }
+        }
+        if (parentChunkIds.isEmpty()) {
+            return Map.of();
+        }
+        return knowledgeChunkClient.loadChunkTextsByIds(parentChunkIds);
+    }
+
+    private List<RagSource> buildSources(List<Document> docs, Map<String, String> parentChunkTextMap) {
         if (docs == null || docs.isEmpty()) {
             return List.of();
         }
         Map<String, RagSourceAccumulator> unique = new LinkedHashMap<>();
         for (Document doc : docs) {
             String key = buildSourceKey(doc);
-            unique.computeIfAbsent(key, ignored -> new RagSourceAccumulator(doc)).add(doc);
+            unique.computeIfAbsent(key, ignored -> new RagSourceAccumulator(doc, parentChunkTextMap))
+                    .add(doc, parentChunkTextMap);
         }
         return unique.values().stream()
                 .map(RagSourceAccumulator::toSource)
                 .toList();
     }
 
-    private RagSource toSource(Document doc) {
+    private RagSource toSource(Document doc, Map<String, String> parentChunkTextMap) {
         String sourceName = asString(doc.getMetadata().get(META_SOURCE_NAME));
         String directoryId = asString(doc.getMetadata().get(META_DIRECTORY_ID));
         String documentId = asString(doc.getMetadata().get(META_DOCUMENT_ID));
         Integer pageNo = asInt(doc.getMetadata().get(META_PAGE_NO));
-        String chunkText = resolveSourceChunkText(doc);
+        String chunkText = resolveSourceChunkText(doc, parentChunkTextMap);
         return new RagSource(sourceName, chunkText, directoryId, documentId, pageNo);
     }
 
@@ -311,14 +827,16 @@ public class RagAgentService {
             String documentId = asString(doc.getMetadata().get(META_DOCUMENT_ID));
             return firstNonBlank(parentChunkId, firstNonBlank(documentId, safeTrim(doc.getText(), 64)));
         }
-        RagSource source = toSource(doc);
+        RagSource source = toSource(doc, Map.of());
         return source.documentId() + "::" + safeTrim(source.chunkText(), 64);
     }
 
-    private String resolveSourceChunkText(Document doc) {
+    private String resolveSourceChunkText(Document doc, Map<String, String> parentChunkTextMap) {
         String chunkRuleType = asString(doc.getMetadata().get(META_CHUNK_RULE_TYPE));
         if (isParentChildRule(chunkRuleType)) {
-            return doc.getText();
+            String parentChunkId = asString(doc.getMetadata().get(META_PARENT_CHUNK_ID));
+            String parentText = parentChunkTextMap == null ? null : parentChunkTextMap.get(parentChunkId);
+            return StringUtils.hasText(parentText) ? parentText : doc.getText();
         }
         String parentText = asString(doc.getMetadata().get(META_PARENT_TEXT));
         return StringUtils.hasText(parentText) ? parentText : doc.getText();
@@ -364,6 +882,7 @@ public class RagAgentService {
                     1. 用中文简洁回答。
                     2. 不要假装引用了知识库。
                     3. 如果问题依赖企业内部制度、流程或实时信息，而你无法确认，就明确说明并提示用户补充资料或转人工。
+                    4. 优先使用自然语言段落或编号列表回答，不要输出 Markdown 表格，不要输出 HTML 标签。
                     """;
             userPrompt = "用户问题：\n" + question;
         } else {
@@ -381,6 +900,7 @@ public class RagAgentService {
                     2. 如果知识片段足够，直接给出明确答案。
                     3. 如果知识片段不足以支持确定结论，要明确说明依据不足，再给出谨慎建议。
                     4. 不要编造不存在的制度、金额、联系人或系统地址。
+                    5. 优先使用自然语言段落或编号列表回答，不要输出 Markdown 表格，不要输出 HTML 标签。
                     """;
             userPrompt = "用户问题：\n" + question + "\n\n知识库片段：\n" + kbContext;
         }
@@ -539,6 +1059,25 @@ public class RagAgentService {
         return StringUtils.hasText(first) ? first : fallback;
     }
 
+    private static String normalizeSpaces(String text) {
+        if (!StringUtils.hasText(text)) {
+            return "";
+        }
+        return text.trim().replaceAll("\\s+", " ");
+    }
+
+    private static String extractJsonObject(String raw) {
+        if (!StringUtils.hasText(raw)) {
+            return "{}";
+        }
+        int start = raw.indexOf('{');
+        int end = raw.lastIndexOf('}');
+        if (start >= 0 && end > start) {
+            return raw.substring(start, end + 1);
+        }
+        return raw;
+    }
+
     private final class RagSourceAccumulator {
 
         private final String sourceName;
@@ -547,16 +1086,16 @@ public class RagAgentService {
         private final Integer pageNo;
         private final LinkedHashSet<String> textParts = new LinkedHashSet<>();
 
-        private RagSourceAccumulator(Document doc) {
-            RagSource source = RagAgentService.this.toSource(doc);
+        private RagSourceAccumulator(Document doc, Map<String, String> parentChunkTextMap) {
+            RagSource source = RagAgentService.this.toSource(doc, parentChunkTextMap);
             this.sourceName = source.sourceName();
             this.directoryId = source.directoryId();
             this.documentId = source.documentId();
             this.pageNo = source.pageNo();
         }
 
-        private RagSourceAccumulator add(Document doc) {
-            String text = resolveSourceChunkText(doc);
+        private RagSourceAccumulator add(Document doc, Map<String, String> parentChunkTextMap) {
+            String text = resolveSourceChunkText(doc, parentChunkTextMap);
             if (StringUtils.hasText(text)) {
                 textParts.add(text.trim());
             }
@@ -570,6 +1109,14 @@ public class RagAgentService {
     }
 
     private record PromptBundle(String systemPrompt, String userPrompt) {
+    }
+
+    private record RankedDocument(
+            Document document,
+            double fusedScore,
+            Double bestVectorScore,
+            int hitQueryCount
+    ) {
     }
 
     private record AnswerContext(
