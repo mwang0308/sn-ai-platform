@@ -75,7 +75,7 @@ public class ExpenseLangGraphService {
     private CompiledGraph<AgentState> buildGraph() throws Exception {
         Map<String, org.bsc.langgraph4j.state.Channel<?>> schema = new LinkedHashMap<>();
         schema.put("caseId", Channels.base(() -> ""));
-        schema.put("sessionId", Channels.base(() -> ""));
+        schema.put("conversationId", Channels.base(() -> ""));
         schema.put("userId", Channels.base(() -> ""));
         schema.put("requiredFields", Channels.base(() -> new ArrayList<String>()));
         schema.put("slotValues", Channels.base(() -> new LinkedHashMap<String, Object>()));
@@ -149,7 +149,7 @@ public class ExpenseLangGraphService {
         Map<String, Object> slotValues = castMap(state.value("slotValues").orElse(Map.of()));
         Map<String, Object> toolReq = new LinkedHashMap<>();
         toolReq.put("caseId", state.value("caseId").orElse(""));
-        toolReq.put("sessionId", state.value("sessionId").orElse(""));
+        toolReq.put("conversationId", state.value("conversationId").orElse(""));
         toolReq.put("userId", state.value("userId").orElse(""));
         toolReq.put("costCenter", slotValues.get("costCenter"));
         toolReq.put("imageInfo", slotValues.get("imageInfo"));
@@ -171,7 +171,7 @@ public class ExpenseLangGraphService {
         Map<String, Object> slotValues = castMap(state.value("slotValues").orElse(Map.of()));
         Map<String, Object> toolReq = new LinkedHashMap<>();
         toolReq.put("caseId", state.value("caseId").orElse(""));
-        toolReq.put("sessionId", state.value("sessionId").orElse(""));
+        toolReq.put("conversationId", state.value("conversationId").orElse(""));
         toolReq.put("userId", state.value("userId").orElse(""));
         toolReq.put("costCenter", slotValues.get("costCenter"));
         toolReq.put("amount", String.valueOf(slotValues.get("amount")));
@@ -214,7 +214,7 @@ public class ExpenseLangGraphService {
     private Map<String, Object> buildInitialInput(ExpenseGraphRequest request) {
         Map<String, Object> input = new LinkedHashMap<>();
         input.put("caseId", request.caseId());
-        input.put("sessionId", request.sessionId());
+        input.put("conversationId", request.conversationId());
         input.put("userId", request.userId());
         input.put("requiredFields", REQUIRED_FIELDS);
         input.put("slotValues", buildSlotValues(request));
@@ -298,7 +298,7 @@ public class ExpenseLangGraphService {
 
     public record ExpenseGraphRequest(
             String caseId,
-            String sessionId,
+            String conversationId,
             String userId,
             String costCenter,
             String imageInfo,

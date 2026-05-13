@@ -3,7 +3,7 @@ package org.sn.platform.ai.internal.dto;
 import java.time.Instant;
 
 public record ConversationSessionDto(
-        String sessionId,
+        String conversationId,
         String sceneType,
         String knowledgeBaseId,
         String title,

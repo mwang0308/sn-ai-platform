@@ -10,38 +10,38 @@ import org.springframework.web.socket.WebSocketSession;
 @Component
 public class ChatSessionRegistry {
 
-    private final Map<String, Set<WebSocketSession>> sessionToUsers = new ConcurrentHashMap<>();
-    private final Map<String, Set<WebSocketSession>> sessionToAdvisors = new ConcurrentHashMap<>();
+    private final Map<String, Set<WebSocketSession>> conversationToUsers = new ConcurrentHashMap<>();
+    private final Map<String, Set<WebSocketSession>> conversationToAdvisors = new ConcurrentHashMap<>();
 
-    public void join(String sessionId, WsRole role, WebSocketSession session) {
+    public void join(String conversationId, WsRole role, WebSocketSession session) {
         if (role == WsRole.ADVISOR) {
-            sessionToAdvisors.computeIfAbsent(sessionId, (k) -> new CopyOnWriteArraySet<>()).add(session);
+            conversationToAdvisors.computeIfAbsent(conversationId, (k) -> new CopyOnWriteArraySet<>()).add(session);
         } else {
-            sessionToUsers.computeIfAbsent(sessionId, (k) -> new CopyOnWriteArraySet<>()).add(session);
+            conversationToUsers.computeIfAbsent(conversationId, (k) -> new CopyOnWriteArraySet<>()).add(session);
         }
     }
 
-    public void leave(String sessionId, WsRole role, WebSocketSession session) {
-        if (sessionId == null || role == null) {
+    public void leave(String conversationId, WsRole role, WebSocketSession session) {
+        if (conversationId == null || role == null) {
             return;
         }
-        Set<WebSocketSession> set = role == WsRole.ADVISOR ? sessionToAdvisors.get(sessionId) : sessionToUsers.get(sessionId);
+        Set<WebSocketSession> set = role == WsRole.ADVISOR ? conversationToAdvisors.get(conversationId) : conversationToUsers.get(conversationId);
         if (set == null) {
             return;
         }
         set.remove(session);
     }
 
-    public Set<WebSocketSession> users(String sessionId) {
-        return sessionToUsers.getOrDefault(sessionId, Set.of());
+    public Set<WebSocketSession> users(String conversationId) {
+        return conversationToUsers.getOrDefault(conversationId, Set.of());
     }
 
-    public Set<WebSocketSession> advisors(String sessionId) {
-        return sessionToAdvisors.getOrDefault(sessionId, Set.of());
+    public Set<WebSocketSession> advisors(String conversationId) {
+        return conversationToAdvisors.getOrDefault(conversationId, Set.of());
     }
 
-    public boolean hasAdvisor(String sessionId) {
-        Set<WebSocketSession> advisors = sessionToAdvisors.get(sessionId);
+    public boolean hasAdvisor(String conversationId) {
+        Set<WebSocketSession> advisors = conversationToAdvisors.get(conversationId);
         return advisors != null && !advisors.isEmpty();
     }
 }

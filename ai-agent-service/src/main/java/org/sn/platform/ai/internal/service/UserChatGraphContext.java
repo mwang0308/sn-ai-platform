@@ -28,7 +28,7 @@ public class UserChatGraphContext {
     /**
      * 网关传入的原始执行请求。
      * <p>
-     * 里面包含用户输入、sessionId、userId、knowledgeBaseId、traceId、
+     * 里面包含用户输入、conversationId、userId、knowledgeBaseId、traceId、
      * slotValues、forceHuman 等信息。
      */
     private AgentExecuteRequest request;
@@ -56,6 +56,14 @@ public class UserChatGraphContext {
      * 顶层图会跳过普通 Router，直接进入 expense 分支。
      */
     private ExpenseCaseEntity activeExpense;
+
+    /**
+     * Router 意图判断上下文。
+     * <p>
+     * 由 prepare_context 节点统一构建，包含当前会话历史、用户长期记忆摘要、
+     * 未完成报账 case 及补参信号。Router 只基于这个上下文做综合判断。
+     */
+    private IntentDecisionContext intentContext = IntentDecisionContext.empty();
 
     /**
      * Router 节点输出的意图识别结果。
@@ -130,6 +138,14 @@ public class UserChatGraphContext {
 
     public void setActiveExpense(ExpenseCaseEntity activeExpense) {
         this.activeExpense = activeExpense;
+    }
+
+    public IntentDecisionContext getIntentContext() {
+        return intentContext == null ? IntentDecisionContext.empty() : intentContext;
+    }
+
+    public void setIntentContext(IntentDecisionContext intentContext) {
+        this.intentContext = intentContext == null ? IntentDecisionContext.empty() : intentContext;
     }
 
     public RouteResult getRoute() {

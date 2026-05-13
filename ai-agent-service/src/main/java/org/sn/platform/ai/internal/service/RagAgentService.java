@@ -47,6 +47,9 @@ import static org.sn.platform.ai.internal.service.VectorIndexService.META_SOURCE
 public class RagAgentService {
 
     private static final Logger log = LoggerFactory.getLogger(RagAgentService.class);
+    private static final String ANSWER_MODE_KB_HIT = "KB_HIT";
+    private static final String ANSWER_MODE_KB_MISS_LLM_FALLBACK = "KB_MISS_LLM_FALLBACK";
+    private static final String ANSWER_MODE_LLM_ONLY = "LLM_ONLY";
     private static final List<String> QUERY_PREFIX_PATTERNS = List.of(
             "请问",
             "麻烦问一下",
@@ -156,7 +159,7 @@ public class RagAgentService {
         AnswerContext context = prepareAnswerContext(request, null);
         String answer = generateAnswer(context.question(), context.sources());
         logPhaseInfo("FINAL", "sync-answer-finished",
-                "sessionId", request.sessionId(),
+                "conversationId", request.conversationId(),
                 "knowledgeBaseId", request.knowledgeBaseId(),
                 "needHuman", context.needHuman(),
                 "confidence", context.confidence(),
@@ -165,6 +168,7 @@ public class RagAgentService {
         return new RagAnswerResponse(
                 answer,
                 context.sources(),
+                context.answerMode(),
                 context.confidence(),
                 context.needHuman(),
                 buildFollowUpSuggestion(context.shouldSearchKb(), context.sources().isEmpty(), context.kbLowConfidence(), context.needHuman())
@@ -173,13 +177,14 @@ public class RagAgentService {
 
     public void streamAnswer(RagAnswerRequest request, Consumer<RagStreamEvent> eventConsumer, Runnable completionCallback) {
         ConversationHistoryService.RagRoundPersistence round = conversationHistoryService.beginKbQaRound(request);
-        String effectiveSessionId = round.sessionId();
+        String effectiveConversationId = round.conversationId();
         try {
             AnswerContext context = prepareAnswerContext(request, message -> emit(eventConsumer, new RagStreamEvent(
                     "status",
-                    effectiveSessionId,
+                    effectiveConversationId,
                     request.knowledgeBaseId(),
                     message,
+                    null,
                     null,
                     null,
                     null,
@@ -188,9 +193,10 @@ public class RagAgentService {
             )));
             emit(eventConsumer, new RagStreamEvent(
                     "status",
-                    effectiveSessionId,
+                    effectiveConversationId,
                     request.knowledgeBaseId(),
                     context.shouldSearchKb() ? context.searchingMessage() : "未提供知识库，直接生成回答...",
+                    null,
                     null,
                     null,
                     null,
@@ -199,29 +205,31 @@ public class RagAgentService {
             ));
             emit(eventConsumer, new RagStreamEvent(
                     "retrieved",
-                    effectiveSessionId,
+                    effectiveConversationId,
                     request.knowledgeBaseId(),
                     context.retrievalMessage(),
                     null,
                     null,
                     context.confidence(),
                     context.needHuman(),
+                    context.answerMode(),
                     context.sources()
             ));
             emit(eventConsumer, new RagStreamEvent(
                     "status",
-                    effectiveSessionId,
+                    effectiveConversationId,
                     request.knowledgeBaseId(),
                     "开始调用大模型生成回答...",
                     null,
                     null,
                     null,
                     null,
+                    null,
                     null
             ));
-            String answer = streamAnswerContent(request, effectiveSessionId, context, eventConsumer);
+            String answer = streamAnswerContent(request, effectiveConversationId, context, eventConsumer);
             conversationHistoryService.completeKbQaRound(
-                    effectiveSessionId,
+                    effectiveConversationId,
                     round.assistantMessageId(),
                     answer,
                     context.sources(),
@@ -230,17 +238,18 @@ public class RagAgentService {
             );
             emit(eventConsumer, new RagStreamEvent(
                     "complete",
-                    effectiveSessionId,
+                    effectiveConversationId,
                     request.knowledgeBaseId(),
                     "回答生成完成。",
                     null,
                     answer,
                     context.confidence(),
                     context.needHuman(),
+                    context.answerMode(),
                     context.sources()
             ));
         } catch (Exception ex) {
-            conversationHistoryService.failKbQaRound(effectiveSessionId, round.assistantMessageId(), "问答失败：" + ex.getMessage());
+            conversationHistoryService.failKbQaRound(effectiveConversationId, round.assistantMessageId(), "问答失败：" + ex.getMessage());
             throw ex;
         } finally {
             completionCallback.run();
@@ -249,15 +258,16 @@ public class RagAgentService {
 
     private String streamAnswerContent(
             RagAnswerRequest request,
-            String effectiveSessionId,
+            String effectiveConversationId,
             AnswerContext context,
             Consumer<RagStreamEvent> eventConsumer
     ) {
         PromptBundle prompts = buildPromptBundle(context.question(), context.sources(), message -> emit(eventConsumer, new RagStreamEvent(
                 "status",
-                effectiveSessionId,
+                effectiveConversationId,
                 request.knowledgeBaseId(),
                 message,
+                null,
                 null,
                 null,
                 null,
@@ -280,9 +290,10 @@ public class RagAgentService {
                         if (firstChunkReceived.compareAndSet(false, true)) {
                             emit(eventConsumer, new RagStreamEvent(
                                     "status",
-                                    effectiveSessionId,
+                                    effectiveConversationId,
                                     request.knowledgeBaseId(),
                                     "模型开始流式输出回答...",
+                                    null,
                                     null,
                                     null,
                                     null,
@@ -293,10 +304,11 @@ public class RagAgentService {
                         answer.append(chunk);
                         emit(eventConsumer, new RagStreamEvent(
                                 "delta",
-                                effectiveSessionId,
+                                effectiveConversationId,
                                 request.knowledgeBaseId(),
                                 null,
                                 chunk,
+                                null,
                                 null,
                                 null,
                                 null,
@@ -314,9 +326,10 @@ public class RagAgentService {
                     "question", safeTrim(context.question(), 160));
             emit(eventConsumer, new RagStreamEvent(
                     "status",
-                    effectiveSessionId,
+                    effectiveConversationId,
                     request.knowledgeBaseId(),
                     "模型流式输出失败，回退模板回答...",
+                    null,
                     null,
                     null,
                     null,
@@ -328,14 +341,15 @@ public class RagAgentService {
         for (String chunk : splitAnswerForSse(fallbackAnswer)) {
             emit(eventConsumer, new RagStreamEvent(
                     "delta",
-                    effectiveSessionId,
+                    effectiveConversationId,
                     request.knowledgeBaseId(),
-                    null,
-                    chunk,
-                    null,
-                    null,
-                    null,
-                    null
+                null,
+                chunk,
+                null,
+                null,
+                null,
+                null,
+                null
             ));
         }
         return fallbackAnswer;
@@ -349,7 +363,7 @@ public class RagAgentService {
                 : KnowledgeSearchProfile.defaultProfile(request.knowledgeBaseId());
 
         logPhaseInfo("REQ", "rag-request-start",
-                "sessionId", request.sessionId(),
+                "conversationId", request.conversationId(),
                 "userId", request.userId(),
                 "knowledgeBaseId", request.knowledgeBaseId(),
                 "question", safeTrim(question, 200),
@@ -358,7 +372,7 @@ public class RagAgentService {
                 "topK", profile.topK(),
                 "candidateK", profile.candidateK());
         logPhaseInfo("PLAN", "retrieval-profile-ready",
-                "sessionId", request.sessionId(),
+                "conversationId", request.conversationId(),
                 "shouldSearchKb", shouldSearchKb,
                 "mixedRuleTypes", profile.mixedRuleTypes(),
                 "fileRetrievalMode", profile.fileRetrievalMode(),
@@ -373,7 +387,7 @@ public class RagAgentService {
                 emitProgress(progressConsumer, "步骤 1/6：准备执行首轮向量召回...");
             }
         }
-        List<Document> retrieved = shouldSearchKb ? similaritySearchWithTimeout(question, request.sessionId(), profile) : List.of();
+        List<Document> retrieved = shouldSearchKb ? similaritySearchWithTimeout(question, request.conversationId(), profile) : List.of();
         if (shouldSearchKb) {
             emitProgress(progressConsumer, "步骤 2/6：首轮召回完成，命中 " + retrieved.size() + " 条候选。");
         }
@@ -381,7 +395,7 @@ public class RagAgentService {
         Double bestScore = bestScore(retrieved);
         if (shouldTriggerSecondPass(shouldSearchKb, retrieved, bestScore)) {
             emitProgress(progressConsumer, "步骤 3/6：首轮结果不足，开始执行问题改写与二次召回...");
-            List<Document> secondPassDocs = secondPassRetrieve(question, request.sessionId(), profile, progressConsumer);
+            List<Document> secondPassDocs = secondPassRetrieve(question, request.conversationId(), profile, progressConsumer);
             if (!secondPassDocs.isEmpty()) {
                 retrieved = secondPassDocs;
                 bestScore = bestScore(retrieved);
@@ -398,13 +412,14 @@ public class RagAgentService {
         if (shouldSearchKb) {
             emitProgress(progressConsumer, "步骤 5/6：知识片段整理完成，生成可供回答的溯源来源 " + sources.size() + " 条。");
         }
+        String answerMode = resolveAnswerMode(shouldSearchKb, sources);
         boolean looksLikeComplaint = containsAny(question, "投诉", "不满", "生气", "急", "马上", "立刻", "紧急");
         boolean kbLowConfidence = shouldSearchKb && !retrieved.isEmpty() && bestScore != null && bestScore < 0.40;
         boolean needHuman = looksLikeComplaint;
-        double confidence = bestScore != null ? clamp01(bestScore) : (shouldSearchKb ? (kbLowConfidence ? 0.45 : 0.55) : 0.68);
+        double confidence = resolveConfidence(answerMode, bestScore, kbLowConfidence);
 
         logPhaseInfo("RECALL", "retrieval-finished",
-                "sessionId", request.sessionId(),
+                "conversationId", request.conversationId(),
                 "retrievedCount", retrieved.size(),
                 "sourcesCount", sources.size(),
                 "bestScore", bestScore,
@@ -450,6 +465,7 @@ public class RagAgentService {
                 question,
                 shouldSearchKb,
                 sources,
+                answerMode,
                 confidence,
                 needHuman,
                 kbLowConfidence,
@@ -458,13 +474,13 @@ public class RagAgentService {
         );
     }
 
-    private List<Document> similaritySearchWithTimeout(String question, String sessionId, KnowledgeSearchProfile profile) {
-        return similaritySearchWithTimeout(question, sessionId, profile, profile.topK(), profile.candidateK());
+    private List<Document> similaritySearchWithTimeout(String question, String conversationId, KnowledgeSearchProfile profile) {
+        return similaritySearchWithTimeout(question, conversationId, profile, profile.topK(), profile.candidateK());
     }
 
     private List<Document> similaritySearchWithTimeout(
             String question,
-            String sessionId,
+            String conversationId,
             KnowledgeSearchProfile profile,
             int topKLimit,
             int candidateKLimit
@@ -485,26 +501,26 @@ public class RagAgentService {
             return future.get(vectorSearchTimeoutSeconds, TimeUnit.SECONDS);
         } catch (TimeoutException ex) {
             logPhaseWarn("RECALL", "vector-search-timeout-empty-fallback",
-                    "sessionId", sessionId,
+                    "conversationId", conversationId,
                     "timeoutSeconds", vectorSearchTimeoutSeconds,
                     "query", safeTrim(question, 160));
             return List.of();
         } catch (ExecutionException ex) {
             Throwable cause = ex.getCause() == null ? ex : ex.getCause();
             logPhaseWarn("RECALL", "vector-search-execution-failed-empty-fallback",
-                    "sessionId", sessionId,
+                    "conversationId", conversationId,
                     "error", cause.getMessage(),
                     "query", safeTrim(question, 160));
             return List.of();
         } catch (InterruptedException ex) {
             Thread.currentThread().interrupt();
             logPhaseWarn("RECALL", "vector-search-interrupted-empty-fallback",
-                    "sessionId", sessionId,
+                    "conversationId", conversationId,
                     "query", safeTrim(question, 160));
             return List.of();
         } catch (Exception ex) {
             logPhaseWarn("RECALL", "vector-search-unexpected-error-empty-fallback",
-                    "sessionId", sessionId,
+                    "conversationId", conversationId,
                     "error", ex.getMessage(),
                     "query", safeTrim(question, 160));
             return List.of();
@@ -541,7 +557,7 @@ public class RagAgentService {
         return bestScore != null && bestScore < secondPassLowConfidenceThreshold;
     }
 
-    private List<Document> secondPassRetrieve(String question, String sessionId, KnowledgeSearchProfile profile, Consumer<String> progressConsumer) {
+    private List<Document> secondPassRetrieve(String question, String conversationId, KnowledgeSearchProfile profile, Consumer<String> progressConsumer) {
         List<String> expandedQueries = buildExpandedQueries(question, progressConsumer);
         if (expandedQueries.isEmpty()) {
             emitProgress(progressConsumer, "问题改写未生成有效检索问题，跳过二次召回。");
@@ -553,10 +569,10 @@ public class RagAgentService {
         for (int queryIndex = 0; queryIndex < expandedQueries.size(); queryIndex++) {
             String query = expandedQueries.get(queryIndex);
             emitProgress(progressConsumer, "按第 " + (queryIndex + 1) + " 个改写问题召回：" + safeTrim(query, 80));
-            List<Document> rawDocs = similaritySearchWithTimeout(query, sessionId, profile, boostedTopK, boostedCandidateK);
+            List<Document> rawDocs = similaritySearchWithTimeout(query, conversationId, profile, boostedTopK, boostedCandidateK);
             List<Document> docs = deduplicateRetrievedDocuments(rawDocs, profile);
             logPhaseInfo("RECALL-2", "expanded-query-recalled",
-                    "sessionId", sessionId,
+                    "conversationId", conversationId,
                     "queryIndex", queryIndex + 1,
                     "query", safeTrim(query, 120),
                     "rawHits", rawDocs.size(),
@@ -1402,6 +1418,29 @@ public class RagAgentService {
         return "如果你能补充更多业务上下文（时间、部门、单据类型等），回答会更准确。";
     }
 
+    private String resolveAnswerMode(boolean shouldSearchKb, List<RagSource> sources) {
+        if (!shouldSearchKb) {
+            return ANSWER_MODE_LLM_ONLY;
+        }
+        if (sources == null || sources.isEmpty()) {
+            return ANSWER_MODE_KB_MISS_LLM_FALLBACK;
+        }
+        return ANSWER_MODE_KB_HIT;
+    }
+
+    private double resolveConfidence(String answerMode, Double bestScore, boolean kbLowConfidence) {
+        if (ANSWER_MODE_KB_HIT.equals(answerMode)) {
+            if (bestScore != null) {
+                return clamp01(bestScore);
+            }
+            return kbLowConfidence ? 0.45 : 0.70;
+        }
+        if (ANSWER_MODE_KB_MISS_LLM_FALLBACK.equals(answerMode)) {
+            return 0.35;
+        }
+        return 0.62;
+    }
+
     private List<String> splitAnswerForSse(String answer) {
         if (!StringUtils.hasText(answer)) {
             return List.of("（空响应）");
@@ -1503,7 +1542,7 @@ public class RagAgentService {
             return "字段";
         }
         return switch (field) {
-            case "sessionId" -> "会话ID";
+            case "conversationId" -> "会话ID";
             case "userId" -> "用户ID";
             case "knowledgeBaseId" -> "知识库ID";
             case "question" -> "问题";
@@ -1686,6 +1725,7 @@ public class RagAgentService {
             String question,
             boolean shouldSearchKb,
             List<RagSource> sources,
+            String answerMode,
             double confidence,
             boolean needHuman,
             boolean kbLowConfidence,

@@ -1,5 +1,4 @@
 package org.sn.platform.chat.gateway.internal.agent;
-
 import jakarta.validation.constraints.NotBlank;
 import java.util.Map;
 
@@ -14,7 +13,7 @@ public record ChatInput(
         /** 文本内容。 */
         @NotBlank String content,
         /** 会话 ID。 */
-        String sessionId,
+        String conversationId,
         /** 用户 ID。 */
         String userId,
         /** 知识库 ID。 */

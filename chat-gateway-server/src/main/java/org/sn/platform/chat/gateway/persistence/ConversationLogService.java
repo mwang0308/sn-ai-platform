@@ -22,40 +22,40 @@ public class ConversationLogService {
     }
 
     @Transactional
-    public void ensureSession(String sessionId, String userId, String knowledgeBaseId, ChatSessionStatus status) {
-        if (sessionId == null || sessionId.isBlank()) {
+    public void ensureSession(String conversationId, String userId, String knowledgeBaseId, ChatSessionStatus status) {
+        if (conversationId == null || conversationId.isBlank()) {
             return;
         }
         Instant now = Instant.now();
         sessionRepo.upsertSession(
-                sessionId.trim(),
+                conversationId.trim(),
                 blankToNull(userId),
                 blankToNull(knowledgeBaseId),
                 status == null ? ChatSessionStatus.ACTIVE.name() : status.name(),
                 now,
                 now
         );
-        log.info("[ConversationLogService] 会话已确保存在 sessionId={} userId={} knowledgeBaseId={} status={}",
-                sessionId.trim(), blankToNull(userId), blankToNull(knowledgeBaseId),
+        log.info("[ConversationLogService] 会话已确保存在 conversationId={} userId={} knowledgeBaseId={} status={}",
+                conversationId.trim(), blankToNull(userId), blankToNull(knowledgeBaseId),
                 status == null ? ChatSessionStatus.ACTIVE.name() : status.name());
     }
 
     @Transactional
-    public void updateStatus(String sessionId, ChatSessionStatus status) {
-        sessionRepo.findById(sessionId).ifPresent(s -> {
+    public void updateStatus(String conversationId, ChatSessionStatus status) {
+        sessionRepo.findById(conversationId).ifPresent(s -> {
             s.setStatus(status == null ? ChatSessionStatus.ACTIVE.name() : status.name());
             s.setUpdatedAt(Instant.now());
             sessionRepo.save(s);
-            log.info("[ConversationLogService] 会话状态更新 sessionId={} status={}", sessionId, s.getStatus());
+            log.info("[ConversationLogService] 会话状态更新 conversationId={} status={}", conversationId, s.getStatus());
         });
     }
 
     @Transactional(readOnly = true)
-    public ChatSessionStatus getStatus(String sessionId) {
-        if (sessionId == null || sessionId.isBlank()) {
+    public ChatSessionStatus getStatus(String conversationId) {
+        if (conversationId == null || conversationId.isBlank()) {
             return ChatSessionStatus.ACTIVE;
         }
-        Optional<ConversationSessionEntity> s = sessionRepo.findById(sessionId.trim());
+        Optional<ConversationSessionEntity> s = sessionRepo.findById(conversationId.trim());
         if (s.isEmpty() || s.get().getStatus() == null || s.get().getStatus().isBlank()) {
             return ChatSessionStatus.ACTIVE;
         }
@@ -68,7 +68,7 @@ public class ConversationLogService {
 
     @Transactional
     public void appendMessage(
-            String sessionId,
+            String conversationId,
             String role,
             String sender,
             String content,
@@ -76,11 +76,11 @@ public class ConversationLogService {
             String ticketId,
             Double confidence
     ) {
-        if (sessionId == null || sessionId.isBlank() || content == null || content.isBlank()) {
+        if (conversationId == null || conversationId.isBlank() || content == null || content.isBlank()) {
             return;
         }
         ConversationMessageEntity m = new ConversationMessageEntity();
-        m.setSessionId(sessionId.trim());
+        m.setConversationId(conversationId.trim());
         m.setRole(role == null ? "UNKNOWN" : role);
         m.setSender(sender);
         m.setContent(content);
@@ -89,8 +89,8 @@ public class ConversationLogService {
         m.setConfidence(confidence);
         m.setCreatedAt(Instant.now());
         messageRepo.save(m);
-        log.info("[ConversationLogService] 消息已落库 sessionId={} role={} sender={} intent={} ticketId={} confidence={} content={}",
-                sessionId.trim(), m.getRole(), sender, intent, ticketId, confidence, trim(content, 200));
+        log.info("[ConversationLogService] 消息已落库 conversationId={} role={} sender={} intent={} ticketId={} confidence={} content={}",
+                conversationId.trim(), m.getRole(), sender, intent, ticketId, confidence, trim(content, 200));
     }
 
     private static String blankToNull(String value) {

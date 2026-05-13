@@ -18,8 +18,8 @@ public class ConversationMessageEntity {
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
 
-    @Column(name = "session_id", length = 64, nullable = false)
-    private String sessionId;
+    @Column(name = "conversation_id", length = 64, nullable = false)
+    private String conversationId;
 
     @Column(name = "message_no", nullable = false)
     private Integer messageNo;
@@ -62,12 +62,12 @@ public class ConversationMessageEntity {
         this.id = id;
     }
 
-    public String getSessionId() {
-        return sessionId;
+    public String getConversationId() {
+        return conversationId;
     }
 
-    public void setSessionId(String sessionId) {
-        this.sessionId = sessionId;
+    public void setConversationId(String conversationId) {
+        this.conversationId = conversationId;
     }
 
     public Integer getMessageNo() {

@@ -7,7 +7,7 @@ import jakarta.validation.constraints.NotBlank;
  */
 public record CreateHumanTicketRequest(
         /** 会话 ID：用于把工单与会话绑定。 */
-        @NotBlank String sessionId,
+        @NotBlank String conversationId,
         /** 用户 ID。 */
         @NotBlank String userId,
         /** 用户提问/诉求。 */

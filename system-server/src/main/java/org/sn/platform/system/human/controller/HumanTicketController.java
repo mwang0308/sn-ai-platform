@@ -38,8 +38,8 @@ public class HumanTicketController {
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
     public HumanTicketDto createTicket(@Valid @RequestBody CreateHumanTicketRequest request) {
-        log.info("[HumanTicketController] 创建人工工单 sessionId={} userId={} question={}",
-                request.sessionId(), request.userId(), trim(request.question(), 200));
+        log.info("[HumanTicketController] 创建人工工单 conversationId={} userId={} question={}",
+                request.conversationId(), request.userId(), trim(request.question(), 200));
         return humanTicketService.createTicket(request);
     }
 

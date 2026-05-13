@@ -11,8 +11,8 @@ import java.time.Instant;
 public class ConversationSessionEntity {
 
     @Id
-    @Column(name = "session_id", length = 64, nullable = false)
-    private String sessionId;
+    @Column(name = "conversation_id", length = 64, nullable = false)
+    private String conversationId;
 
     @Column(name = "user_id", length = 64)
     private String userId;
@@ -29,12 +29,12 @@ public class ConversationSessionEntity {
     @Column(name = "updated_at", nullable = false)
     private Instant updatedAt;
 
-    public String getSessionId() {
-        return sessionId;
+    public String getConversationId() {
+        return conversationId;
     }
 
-    public void setSessionId(String sessionId) {
-        this.sessionId = sessionId;
+    public void setConversationId(String conversationId) {
+        this.conversationId = conversationId;
     }
 
     public String getUserId() {
@@ -77,4 +77,3 @@ public class ConversationSessionEntity {
         this.updatedAt = updatedAt;
     }
 }
-

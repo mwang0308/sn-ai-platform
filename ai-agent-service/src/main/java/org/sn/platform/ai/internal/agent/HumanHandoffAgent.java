@@ -25,6 +25,6 @@ public class HumanHandoffAgent {
         steps.add(ReAct.observation("HUMAN", "已生成转人工建议与动作", Map.of()));
         AgentAction action = new AgentAction(AgentActionType.CREATE_HUMAN_TICKET, Map.of("reason", "router_or_rag_need_human"));
         String message = "已识别为需要人工介入的场景，我建议转人工顾问跟进处理。";
-        return new AgentOutput(message, List.of(), List.of(action), List.of(), true, "你也可以补充更多背景信息，或直接等待顾问接入。");
+        return new AgentOutput(message, List.of(), null, List.of(action), List.of(), true, "你也可以补充更多背景信息，或直接等待顾问接入。");
     }
 }

@@ -1,5 +1,4 @@
 package org.sn.platform.ai.internal.dto;
-
 import jakarta.validation.constraints.NotBlank;
 
 /**
@@ -11,7 +10,7 @@ public record RagAnswerRequest(
         /** 用户问题（原始或归一化文本）。 */
         @NotBlank String question,
         /** 会话 ID：用于多轮上下文（MVP 先保留）。 */
-        String sessionId,
+        String conversationId,
         /** 用户 ID：用于个性化/过滤（MVP 先保留）。 */
         String userId,
         /** 知识库 ID：用于限定检索范围（MVP 先保留）。 */

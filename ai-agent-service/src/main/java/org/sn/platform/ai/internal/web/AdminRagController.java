@@ -47,9 +47,9 @@ public class AdminRagController {
         return conversationHistoryService.listKbQaSessions(knowledgeBaseId);
     }
 
-    @GetMapping("/sessions/{sessionId}/messages")
-    public ConversationHistoryDto loadConversation(@PathVariable String sessionId) {
-        return conversationHistoryService.loadConversation(sessionId);
+    @GetMapping("/sessions/{conversationId}/messages")
+    public ConversationHistoryDto loadConversation(@PathVariable String conversationId) {
+        return conversationHistoryService.loadConversation(conversationId);
     }
 
     @PostMapping(value = "/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
@@ -63,8 +63,8 @@ public class AdminRagController {
                         emitter::complete
                 );
             } catch (Exception ex) {
-                log.warn("[AdminRagController] 流式问答执行失败 sessionId={} error={}",
-                        request == null ? null : request.sessionId(),
+                log.warn("[AdminRagController] 流式问答执行失败 conversationId={} error={}",
+                        request == null ? null : request.conversationId(),
                         ex.getMessage());
                 emitter.completeWithError(ex);
             }
@@ -78,8 +78,8 @@ public class AdminRagController {
                     .name(event.type() == null ? "message" : event.type())
                     .data(objectMapper.writeValueAsString(event)));
         } catch (IOException ex) {
-            log.warn("[AdminRagController] SSE 发送失败 sessionId={} eventType={} error={}",
-                    event == null ? null : event.sessionId(),
+            log.warn("[AdminRagController] SSE 发送失败 conversationId={} eventType={} error={}",
+                    event == null ? null : event.conversationId(),
                     event == null ? null : event.type(),
                     ex.getMessage());
             emitter.completeWithError(ex);

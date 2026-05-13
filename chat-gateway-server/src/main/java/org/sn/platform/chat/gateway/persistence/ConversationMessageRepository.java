@@ -4,6 +4,6 @@ import java.util.List;
 import org.springframework.data.jpa.repository.JpaRepository;
 
 public interface ConversationMessageRepository extends JpaRepository<ConversationMessageEntity, Long> {
-    List<ConversationMessageEntity> findTop200BySessionIdOrderByCreatedAtAsc(String sessionId);
+    List<ConversationMessageEntity> findTop200ByConversationIdOrderByCreatedAtAsc(String conversationId);
 }
 

@@ -40,7 +40,7 @@ public class JpaAgentRunStore implements AgentRunStore {
         AgentRunEntity e = new AgentRunEntity();
         e.setRunId(runId);
         if (request != null && request.input() != null) {
-            e.setSessionId(request.input().sessionId());
+            e.setConversationId(request.input().conversationId());
             e.setUserId(request.input().userId());
             e.setKnowledgeBaseId(request.input().knowledgeBaseId());
             e.setTraceId(request.input().traceId());

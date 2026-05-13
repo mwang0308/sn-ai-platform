@@ -1,5 +1,4 @@
 package org.sn.platform.chat.gateway.internal.system;
-
 import java.time.LocalDateTime;
 
 /**
@@ -9,7 +8,7 @@ public record HumanTicketDto(
         /** 工单 ID。 */
         String ticketId,
         /** 会话 ID。 */
-        String sessionId,
+        String conversationId,
         /** 用户 ID。 */
         String userId,
         /** 用户问题/诉求。 */

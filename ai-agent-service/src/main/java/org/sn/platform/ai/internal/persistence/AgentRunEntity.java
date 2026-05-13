@@ -19,8 +19,8 @@ public class AgentRunEntity {
     @Column(name = "run_id", length = 64, nullable = false, unique = true)
     private String runId;
 
-    @Column(name = "session_id", length = 64)
-    private String sessionId;
+    @Column(name = "conversation_id", length = 64)
+    private String conversationId;
 
     @Column(name = "user_id", length = 64)
     private String userId;
@@ -83,12 +83,12 @@ public class AgentRunEntity {
         this.runId = runId;
     }
 
-    public String getSessionId() {
-        return sessionId;
+    public String getConversationId() {
+        return conversationId;
     }
 
-    public void setSessionId(String sessionId) {
-        this.sessionId = sessionId;
+    public void setConversationId(String conversationId) {
+        this.conversationId = conversationId;
     }
 
     public String getUserId() {
@@ -211,4 +211,3 @@ public class AgentRunEntity {
         this.createdAt = createdAt;
     }
 }
-

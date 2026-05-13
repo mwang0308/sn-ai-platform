@@ -7,13 +7,14 @@ import java.util.List;
  */
 public record RagStreamEvent(
         String type,
-        String sessionId,
+        String conversationId,
         String knowledgeBaseId,
         String message,
         String delta,
         String answer,
         Double confidence,
         Boolean needHuman,
+        String answerMode,
         List<RagSource> sources
 ) {
 }

@@ -59,12 +59,12 @@ public class ExpenseFlowService {
         this.expenseLangGraphService = expenseLangGraphService;
     }
 
-    public Optional<ExpenseCaseEntity> findActiveCase(String sessionId) {
-        return findActiveCase(sessionId, null);
+    public Optional<ExpenseCaseEntity> findActiveCase(String conversationId) {
+        return findActiveCase(conversationId, null);
     }
 
-    public Optional<ExpenseCaseEntity> findActiveCase(String sessionId, String userId) {
-        if (sessionId == null || sessionId.isBlank()) {
+    public Optional<ExpenseCaseEntity> findActiveCase(String conversationId, String userId) {
+        if (conversationId == null || conversationId.isBlank()) {
             if (userId == null || userId.isBlank()) {
                 return Optional.empty();
             }
@@ -72,7 +72,7 @@ public class ExpenseFlowService {
             return caseRepo.findTop1ByUserIdOrderByUpdatedAtDesc(userId.trim())
                     .filter(c -> !"DONE".equalsIgnoreCase(c.getStatus()) && !"CLOSED".equalsIgnoreCase(c.getStatus()));
         }
-        Optional<ExpenseCaseEntity> bySession = caseRepo.findTop1BySessionIdOrderByUpdatedAtDesc(sessionId.trim())
+        Optional<ExpenseCaseEntity> bySession = caseRepo.findTop1ByConversationIdOrderByUpdatedAtDesc(conversationId.trim())
                 .filter(c -> !"DONE".equalsIgnoreCase(c.getStatus()) && !"CLOSED".equalsIgnoreCase(c.getStatus()));
         if (bySession.isPresent()) {
             return bySession;
@@ -86,15 +86,15 @@ public class ExpenseFlowService {
 
     @Transactional
     public ExpenseResult continueFlow(String runId, ChatInput input, List<AgentStepLogDto> steps, int maxSteps) {
-        String sessionId = input == null ? null : input.sessionId();
+        String conversationId = input == null ? null : input.conversationId();
         String userId = input == null ? null : input.userId();
-        if (sessionId == null || sessionId.isBlank()) {
-            return ExpenseResult.waitUser("缺少 sessionId，无法推进报账流程。", List.of("sessionId"), Map.of(
+        if (conversationId == null || conversationId.isBlank()) {
+            return ExpenseResult.waitUser("缺少 conversationId，无法推进报账流程。", List.of("conversationId"), Map.of(
                     "mode", "expense_interrupt_resume",
-                    "requiredSlots", List.of("sessionId"),
+                    "requiredSlots", List.of("conversationId"),
                     "waitingUserInput", true,
                     "slotFields", List.of(Map.of(
-                            "name", "sessionId",
+                            "name", "conversationId",
                             "label", "会话 ID",
                             "inputType", "text",
                             "required", true,
@@ -103,18 +103,18 @@ public class ExpenseFlowService {
             ));
         }
 
-        ExpenseCaseEntity caze = findActiveCase(sessionId, userId).orElseGet(() -> {
+        ExpenseCaseEntity caze = findActiveCase(conversationId, userId).orElseGet(() -> {
             ExpenseCaseEntity c = new ExpenseCaseEntity();
             c.setCaseId("case-" + UUID.randomUUID().toString().substring(0, 8));
-            c.setSessionId(sessionId.trim());
+            c.setConversationId(conversationId.trim());
             c.setUserId(userId);
             c.setStatus("COLLECTING");
             c.setCreatedAt(Instant.now());
             c.setUpdatedAt(Instant.now());
             return c;
         });
-        // 一旦命中旧 case，就把它重新绑定到当前 sessionId，后续 websocket 消息都走新会话。
-        caze.setSessionId(sessionId.trim());
+        // 一旦命中旧 case，就把它重新绑定到当前 conversationId，后续 websocket 消息都走新会话。
+        caze.setConversationId(conversationId.trim());
         if (userId != null && !userId.isBlank()) {
             caze.setUserId(userId.trim());
         }
@@ -162,7 +162,7 @@ public class ExpenseFlowService {
         try {
             graphResult = expenseLangGraphService.run(new ExpenseLangGraphService.ExpenseGraphRequest(
                     caze.getCaseId(),
-                    caze.getSessionId(),
+                    caze.getConversationId(),
                     caze.getUserId(),
                     costCenter,
                     imageInfo,

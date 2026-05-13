@@ -15,8 +15,8 @@ public class ExpenseCaseEntity {
     @Column(name = "case_id", length = 64, nullable = false)
     private String caseId;
 
-    @Column(name = "session_id", length = 64)
-    private String sessionId;
+    @Column(name = "conversation_id", length = 64)
+    private String conversationId;
 
     @Column(name = "user_id", length = 64)
     private String userId;
@@ -56,12 +56,12 @@ public class ExpenseCaseEntity {
         this.caseId = caseId;
     }
 
-    public String getSessionId() {
-        return sessionId;
+    public String getConversationId() {
+        return conversationId;
     }
 
-    public void setSessionId(String sessionId) {
-        this.sessionId = sessionId;
+    public void setConversationId(String conversationId) {
+        this.conversationId = conversationId;
     }
 
     public String getUserId() {

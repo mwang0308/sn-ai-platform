@@ -11,14 +11,14 @@ public interface ConversationSessionRepository extends JpaRepository<Conversatio
     @Modifying
     @Query(value = """
             insert into conversation_session (
-                session_id,
+                conversation_id,
                 user_id,
                 knowledge_base_id,
                 status,
                 created_at,
                 updated_at
             ) values (
-                :sessionId,
+                :conversationId,
                 :userId,
                 :knowledgeBaseId,
                 :status,
@@ -38,7 +38,7 @@ public interface ConversationSessionRepository extends JpaRepository<Conversatio
                 updated_at = :updatedAt
             """, nativeQuery = true)
     void upsertSession(
-            @Param("sessionId") String sessionId,
+            @Param("conversationId") String conversationId,
             @Param("userId") String userId,
             @Param("knowledgeBaseId") String knowledgeBaseId,
             @Param("status") String status,

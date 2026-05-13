@@ -14,8 +14,8 @@ public class HumanTicketEntity {
     @Column(name = "ticket_id", length = 64, nullable = false)
     private String ticketId;
 
-    @Column(name = "session_id", length = 64, nullable = false)
-    private String sessionId;
+    @Column(name = "conversation_id", length = 64, nullable = false)
+    private String conversationId;
 
     @Column(name = "user_id", length = 64, nullable = false)
     private String userId;
@@ -46,12 +46,12 @@ public class HumanTicketEntity {
         this.ticketId = ticketId;
     }
 
-    public String getSessionId() {
-        return sessionId;
+    public String getConversationId() {
+        return conversationId;
     }
 
-    public void setSessionId(String sessionId) {
-        this.sessionId = sessionId;
+    public void setConversationId(String conversationId) {
+        this.conversationId = conversationId;
     }
 
     public String getUserId() {
@@ -110,4 +110,3 @@ public class HumanTicketEntity {
         this.closedAt = closedAt;
     }
 }
-

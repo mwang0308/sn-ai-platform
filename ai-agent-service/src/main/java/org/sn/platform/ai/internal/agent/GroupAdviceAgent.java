@@ -34,7 +34,7 @@ public class GroupAdviceAgent {
                 "topic", topic
         )));
         AgentAction action = new AgentAction(AgentActionType.SUGGEST_GROUP_DISCUSSION, Map.of("topic", topic));
-        return new AgentOutput(message, List.of(), List.of(action), List.of(), false, null);
+        return new AgentOutput(message, List.of(), null, List.of(action), List.of(), false, null);
     }
 
     private static String guessTopic(String text) {

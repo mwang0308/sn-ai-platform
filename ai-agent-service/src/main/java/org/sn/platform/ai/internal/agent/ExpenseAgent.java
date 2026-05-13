@@ -41,6 +41,6 @@ public class ExpenseAgent {
 
         List<AgentAction> actions = r.actions();
         List<String> req = r.requiredSlots() == null ? List.of() : r.requiredSlots();
-        return new AgentOutput(r.message(), List.of(), actions, req, r.needHuman(), r.followUpSuggestion());
+        return new AgentOutput(r.message(), List.of(), null, actions, req, r.needHuman(), r.followUpSuggestion());
     }
 }

@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -49,9 +50,9 @@ public class ConversationHistoryService {
 
     @Transactional
     public RagRoundPersistence beginKbQaRound(RagAnswerRequest request) {
-        String sessionId = StringUtils.hasText(request.sessionId()) ? request.sessionId().trim() : "KBQA-" + System.currentTimeMillis();
-        ConversationSessionEntity session = sessionRepository.findBySessionIdAndDeletedFalse(sessionId)
-                .orElseGet(() -> createSession(sessionId, request));
+        String conversationId = StringUtils.hasText(request.conversationId()) ? request.conversationId().trim() : "KBQA-" + System.currentTimeMillis();
+        ConversationSessionEntity session = sessionRepository.findByConversationIdAndDeletedFalse(conversationId)
+                .orElseGet(() -> createSession(conversationId, request));
         if (!StringUtils.hasText(session.getTitle())) {
             session.setTitle(shorten(request.question(), 80));
         }
@@ -60,12 +61,12 @@ public class ConversationHistoryService {
         session.setUserId(request.userId());
         session = sessionRepository.save(session);
 
-        int nextMessageNo = messageRepository.findTop1BySessionIdAndDeletedFalseOrderByMessageNoDescIdDesc(sessionId)
+        int nextMessageNo = messageRepository.findTop1ByConversationIdAndDeletedFalseOrderByMessageNoDescIdDesc(conversationId)
                 .map(item -> item.getMessageNo() + 1)
                 .orElse(1);
 
         ConversationMessageEntity userMessage = new ConversationMessageEntity();
-        userMessage.setSessionId(sessionId);
+        userMessage.setConversationId(conversationId);
         userMessage.setMessageNo(nextMessageNo);
         userMessage.setRole("USER");
         userMessage.setMessageType("TEXT");
@@ -76,7 +77,7 @@ public class ConversationHistoryService {
         userMessage = messageRepository.save(userMessage);
 
         ConversationMessageEntity assistantMessage = new ConversationMessageEntity();
-        assistantMessage.setSessionId(sessionId);
+        assistantMessage.setConversationId(conversationId);
         assistantMessage.setMessageNo(nextMessageNo + 1);
         assistantMessage.setRole("ASSISTANT");
         assistantMessage.setMessageType("TEXT");
@@ -91,13 +92,13 @@ public class ConversationHistoryService {
         assistantMessage = messageRepository.save(assistantMessage);
 
         log.info("[会话消息] 已创建KB问答轮次 会话ID={} 用户消息ID={} 助手消息ID={}",
-                sessionId, userMessage.getId(), assistantMessage.getId());
-        return new RagRoundPersistence(sessionId, assistantMessage.getId());
+                conversationId, userMessage.getId(), assistantMessage.getId());
+        return new RagRoundPersistence(conversationId, assistantMessage.getId());
     }
 
     @Transactional
     public void completeKbQaRound(
-            String sessionId,
+            String conversationId,
             Long assistantMessageId,
             String answer,
             List<RagSource> sources,
@@ -114,11 +115,11 @@ public class ConversationHistoryService {
         meta.put("needHuman", needHuman);
         assistantMessage.setMetaJson(writeJson(meta));
         messageRepository.save(assistantMessage);
-        touchSession(sessionId, "ACTIVE");
+        touchSession(conversationId, "ACTIVE");
     }
 
     @Transactional
-    public void failKbQaRound(String sessionId, Long assistantMessageId, String errorMessage) {
+    public void failKbQaRound(String conversationId, Long assistantMessageId, String errorMessage) {
         Optional<ConversationMessageEntity> optional = messageRepository.findById(assistantMessageId);
         if (optional.isEmpty()) {
             return;
@@ -132,7 +133,7 @@ public class ConversationHistoryService {
         meta.put("error", errorMessage);
         assistantMessage.setMetaJson(writeJson(meta));
         messageRepository.save(assistantMessage);
-        touchSession(sessionId, "ACTIVE");
+        touchSession(conversationId, "ACTIVE");
     }
 
     @Transactional(readOnly = true)
@@ -142,10 +143,10 @@ public class ConversationHistoryService {
                 : sessionRepository.findTop20BySceneTypeAndDeletedFalseOrderByUpdatedAtDesc(SCENE_KB_QA);
         List<ConversationSessionDto> out = new ArrayList<>();
         for (ConversationSessionEntity session : sessions) {
-            List<ConversationMessageEntity> messages = messageRepository.findBySessionIdAndDeletedFalseOrderByMessageNoAscIdAsc(session.getSessionId());
+            List<ConversationMessageEntity> messages = messageRepository.findByConversationIdAndDeletedFalseOrderByMessageNoAscIdAsc(session.getConversationId());
             String lastPreview = messages.isEmpty() ? "" : shorten(messages.get(messages.size() - 1).getContent(), 120);
             out.add(new ConversationSessionDto(
-                    session.getSessionId(),
+                    session.getConversationId(),
                     session.getSceneType(),
                     session.getKnowledgeBaseId(),
                     session.getTitle(),
@@ -159,15 +160,15 @@ public class ConversationHistoryService {
     }
 
     @Transactional(readOnly = true)
-    public ConversationHistoryDto loadConversation(String sessionId) {
-        ConversationSessionEntity session = sessionRepository.findBySessionIdAndDeletedFalse(sessionId)
-                .orElseThrow(() -> new IllegalArgumentException("session not found: " + sessionId));
-        List<ConversationMessageEntity> messages = messageRepository.findBySessionIdAndDeletedFalseOrderByMessageNoAscIdAsc(sessionId);
+    public ConversationHistoryDto loadConversation(String conversationId) {
+        ConversationSessionEntity session = sessionRepository.findByConversationIdAndDeletedFalse(conversationId)
+                .orElseThrow(() -> new IllegalArgumentException("session not found: " + conversationId));
+        List<ConversationMessageEntity> messages = messageRepository.findByConversationIdAndDeletedFalseOrderByMessageNoAscIdAsc(conversationId);
         List<ConversationMessageDto> items = messages.stream().map(this::toDto).toList();
         String lastPreview = messages.isEmpty() ? "" : shorten(messages.get(messages.size() - 1).getContent(), 120);
         return new ConversationHistoryDto(
                 new ConversationSessionDto(
-                        session.getSessionId(),
+                        session.getConversationId(),
                         session.getSceneType(),
                         session.getKnowledgeBaseId(),
                         session.getTitle(),
@@ -180,9 +181,41 @@ public class ConversationHistoryService {
         );
     }
 
-    private ConversationSessionEntity createSession(String sessionId, RagAnswerRequest request) {
+    @Transactional(readOnly = true)
+    public List<IntentDecisionContext.ConversationTurn> loadRecentTurns(String conversationId) {
+        if (!StringUtils.hasText(conversationId)) {
+            return List.of();
+        }
+        return messageRepository.findTop12ByConversationIdAndDeletedFalseOrderByMessageNoDescIdDesc(conversationId.trim()).stream()
+                .sorted(Comparator
+                        .comparing((ConversationMessageEntity item) -> item.getMessageNo() == null ? 0 : item.getMessageNo())
+                        .thenComparing(item -> item.getId() == null ? 0L : item.getId()))
+                .map(item -> new IntentDecisionContext.ConversationTurn(item.getRole(), shorten(item.getContent(), 180)))
+                .toList();
+    }
+
+    @Transactional(readOnly = true)
+    public String buildLongTermMemory(String userId, String currentConversationId) {
+        if (!StringUtils.hasText(userId)) {
+            return "";
+        }
+        List<String> memories = sessionRepository.findTop5ByUserIdAndDeletedFalseOrderByUpdatedAtDesc(userId.trim()).stream()
+                .filter(session -> !StringUtils.hasText(currentConversationId) || !currentConversationId.trim().equals(session.getConversationId()))
+                .map(session -> "%s/%s/%s".formatted(
+                        safe(session.getSceneType()),
+                        safe(session.getStatus()),
+                        shorten(session.getTitle(), 60)))
+                .filter(StringUtils::hasText)
+                .toList();
+        if (memories.isEmpty()) {
+            return "";
+        }
+        return String.join(" | ", memories);
+    }
+
+    private ConversationSessionEntity createSession(String conversationId, RagAnswerRequest request) {
         ConversationSessionEntity session = new ConversationSessionEntity();
-        session.setSessionId(sessionId);
+        session.setConversationId(conversationId);
         session.setSceneType(SCENE_KB_QA);
         session.setUserId(request.userId());
         session.setKnowledgeBaseId(request.knowledgeBaseId());
@@ -192,8 +225,8 @@ public class ConversationHistoryService {
         return session;
     }
 
-    private void touchSession(String sessionId, String status) {
-        sessionRepository.findBySessionIdAndDeletedFalse(sessionId).ifPresent(session -> {
+    private void touchSession(String conversationId, String status) {
+        sessionRepository.findByConversationIdAndDeletedFalse(conversationId).ifPresent(session -> {
             session.setStatus(status);
             sessionRepository.save(session);
         });
@@ -260,6 +293,10 @@ public class ConversationHistoryService {
         return value.substring(0, max) + "...";
     }
 
-    public record RagRoundPersistence(String sessionId, Long assistantMessageId) {
+    private static String safe(String value) {
+        return value == null ? "" : value.trim();
+    }
+
+    public record RagRoundPersistence(String conversationId, Long assistantMessageId) {
     }
 }

@@ -1,10 +1,9 @@
 package org.sn.platform.system.human.dto;
-
 import java.time.LocalDateTime;
 
 public record HumanTicketDto(
         String ticketId,
-        String sessionId,
+        String conversationId,
         String userId,
         String question,
         HumanTicketStatus status,

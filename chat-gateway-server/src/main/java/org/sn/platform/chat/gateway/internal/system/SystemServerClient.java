@@ -16,27 +16,27 @@ public class SystemServerClient {
     }
 
     public HumanTicketDto createHumanTicket(CreateHumanTicketRequest request) {
-        log.info("[SystemServerClient] 创建人工工单 sessionId={} userId={} question={}",
-                request.sessionId(), request.userId(), trim(request.question(), 200));
+        log.info("[SystemServerClient] 创建人工工单 conversationId={} userId={} question={}",
+                request.conversationId(), request.userId(), trim(request.question(), 200));
         HumanTicketDto ticket = feignClient.createHumanTicket(request);
-        log.info("[SystemServerClient] 人工工单创建完成 ticketId={} sessionId={} status={}",
-                ticket == null ? null : ticket.ticketId(), ticket == null ? null : ticket.sessionId(), ticket == null ? null : ticket.status());
+        log.info("[SystemServerClient] 人工工单创建完成 ticketId={} conversationId={} status={}",
+                ticket == null ? null : ticket.ticketId(), ticket == null ? null : ticket.conversationId(), ticket == null ? null : ticket.status());
         return ticket;
     }
 
     public HumanTicketDto acceptHumanTicket(String ticketId, String advisorName) {
         log.info("[SystemServerClient] 顾问接单 ticketId={} advisorName={}", ticketId, advisorName);
         HumanTicketDto ticket = feignClient.acceptHumanTicket(ticketId, new HumanTicketActionRequest(advisorName));
-        log.info("[SystemServerClient] 顾问接单完成 ticketId={} sessionId={} status={}",
-                ticket == null ? null : ticket.ticketId(), ticket == null ? null : ticket.sessionId(), ticket == null ? null : ticket.status());
+        log.info("[SystemServerClient] 顾问接单完成 ticketId={} conversationId={} status={}",
+                ticket == null ? null : ticket.ticketId(), ticket == null ? null : ticket.conversationId(), ticket == null ? null : ticket.status());
         return ticket;
     }
 
     public HumanTicketDto closeHumanTicket(String ticketId, String advisorName) {
         log.info("[SystemServerClient] 顾问结单 ticketId={} advisorName={}", ticketId, advisorName);
         HumanTicketDto ticket = feignClient.closeHumanTicket(ticketId, new HumanTicketActionRequest(advisorName));
-        log.info("[SystemServerClient] 顾问结单完成 ticketId={} sessionId={} status={}",
-                ticket == null ? null : ticket.ticketId(), ticket == null ? null : ticket.sessionId(), ticket == null ? null : ticket.status());
+        log.info("[SystemServerClient] 顾问结单完成 ticketId={} conversationId={} status={}",
+                ticket == null ? null : ticket.ticketId(), ticket == null ? null : ticket.conversationId(), ticket == null ? null : ticket.status());
         return ticket;
     }
 

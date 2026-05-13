@@ -123,12 +123,12 @@ public class RagIntentDecisionService {
 
     private static String userPrompt(String question, RagAnswerRequest request) {
         return """
-                sessionId=%s
+                conversationId=%s
                 knowledgeBaseId=%s
                 用户问题：
                 %s
                 """.formatted(
-                request == null ? "" : String.valueOf(request.sessionId()),
+                request == null ? "" : String.valueOf(request.conversationId()),
                 request == null ? "" : String.valueOf(request.knowledgeBaseId()),
                 question
         );

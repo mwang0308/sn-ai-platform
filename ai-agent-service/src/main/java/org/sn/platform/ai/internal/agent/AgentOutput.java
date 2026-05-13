@@ -14,6 +14,8 @@ public record AgentOutput(
         String message,
         /** 溯源（RAG 时返回）。 */
         List<RagSource> sources,
+        /** 回答模式：KB_HIT / KB_MISS_LLM_FALLBACK / LLM_ONLY。 */
+        String answerMode,
         /** 动作建议：由网关执行。 */
         List<AgentAction> actions,
         /** requiredSlots：引导用户补齐信息。 */
@@ -24,4 +26,3 @@ public record AgentOutput(
         String followUpSuggestion
 ) {
 }
-

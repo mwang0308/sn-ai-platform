@@ -41,7 +41,7 @@ public class JpaHumanTicketService implements HumanTicketService {
     public HumanTicketDto createTicket(CreateHumanTicketRequest request) {
         HumanTicketEntity e = new HumanTicketEntity();
         e.setTicketId("ticket-" + UUID.randomUUID().toString().substring(0, 8));
-        e.setSessionId(request.sessionId());
+        e.setConversationId(request.conversationId());
         e.setUserId(request.userId());
         e.setQuestion(request.question());
         e.setStatus(HumanTicketStatus.WAITING_HUMAN.name());
@@ -50,8 +50,8 @@ public class JpaHumanTicketService implements HumanTicketService {
         e.setAcceptedAt(null);
         e.setClosedAt(null);
         HumanTicketDto dto = toDto(repo.save(e));
-        log.info("[HumanTicketService] 工单已创建 ticketId={} sessionId={} userId={} status={}",
-                dto.ticketId(), dto.sessionId(), dto.userId(), dto.status());
+        log.info("[HumanTicketService] 工单已创建 ticketId={} conversationId={} userId={} status={}",
+                dto.ticketId(), dto.conversationId(), dto.userId(), dto.status());
         return dto;
     }
 
@@ -63,8 +63,8 @@ public class JpaHumanTicketService implements HumanTicketService {
         e.setAdvisorName(advisorName);
         e.setAcceptedAt(Instant.now());
         HumanTicketDto dto = toDto(repo.save(e));
-        log.info("[HumanTicketService] 工单已接单 ticketId={} sessionId={} advisorName={} status={}",
-                dto.ticketId(), dto.sessionId(), dto.advisorName(), dto.status());
+        log.info("[HumanTicketService] 工单已接单 ticketId={} conversationId={} advisorName={} status={}",
+                dto.ticketId(), dto.conversationId(), dto.advisorName(), dto.status());
         return dto;
     }
 
@@ -78,15 +78,15 @@ public class JpaHumanTicketService implements HumanTicketService {
         }
         e.setClosedAt(Instant.now());
         HumanTicketDto dto = toDto(repo.save(e));
-        log.info("[HumanTicketService] 工单已结单 ticketId={} sessionId={} advisorName={} status={}",
-                dto.ticketId(), dto.sessionId(), dto.advisorName(), dto.status());
+        log.info("[HumanTicketService] 工单已结单 ticketId={} conversationId={} advisorName={} status={}",
+                dto.ticketId(), dto.conversationId(), dto.advisorName(), dto.status());
         return dto;
     }
 
     private HumanTicketDto toDto(HumanTicketEntity e) {
         return new HumanTicketDto(
                 e.getTicketId(),
-                e.getSessionId(),
+                e.getConversationId(),
                 e.getUserId(),
                 e.getQuestion(),
                 HumanTicketStatus.valueOf(e.getStatus()),

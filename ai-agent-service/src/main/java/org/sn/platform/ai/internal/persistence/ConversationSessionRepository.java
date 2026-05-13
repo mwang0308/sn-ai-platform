@@ -6,7 +6,7 @@ import org.springframework.data.jpa.repository.JpaRepository;
 
 public interface ConversationSessionRepository extends JpaRepository<ConversationSessionEntity, Long> {
 
-    Optional<ConversationSessionEntity> findBySessionIdAndDeletedFalse(String sessionId);
+    Optional<ConversationSessionEntity> findByConversationIdAndDeletedFalse(String conversationId);
 
     List<ConversationSessionEntity> findTop20BySceneTypeAndDeletedFalseOrderByUpdatedAtDesc(String sceneType);
 
@@ -14,4 +14,6 @@ public interface ConversationSessionRepository extends JpaRepository<Conversatio
             String sceneType,
             String knowledgeBaseId
     );
+
+    List<ConversationSessionEntity> findTop5ByUserIdAndDeletedFalseOrderByUpdatedAtDesc(String userId);
 }

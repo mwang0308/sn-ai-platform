@@ -16,8 +16,8 @@ public class AiAgentClient {
     }
 
     public AgentExecuteResponse execute(AgentExecuteRequest request) {
-        log.info("[AiAgentClient] 调用 ai-agent-service execute sessionId={} userId={} knowledgeBaseId={} forceHuman={} content={}",
-                request.input() == null ? null : request.input().sessionId(),
+        log.info("[AiAgentClient] 调用 ai-agent-service execute conversationId={} userId={} knowledgeBaseId={} forceHuman={} content={}",
+                request.input() == null ? null : request.input().conversationId(),
                 request.input() == null ? null : request.input().userId(),
                 request.input() == null ? null : request.input().knowledgeBaseId(),
                 request.input() != null && request.input().forceHuman(),

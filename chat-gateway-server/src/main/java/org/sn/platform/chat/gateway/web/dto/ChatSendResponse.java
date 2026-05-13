@@ -8,13 +8,15 @@ import java.util.Map;
  */
 public record ChatSendResponse(
         /** 会话 ID。 */
-        String sessionId,
+        String conversationId,
         /** 意图类型（与 Router intent 对齐）。 */
         String intent,
         /** 回复消息（AI 或系统提示）。 */
         String message,
         /** 溯源列表（RAG 时返回）。 */
         List<ChatSourceDto> sources,
+        /** 回答模式：KB_HIT / KB_MISS_LLM_FALLBACK / LLM_ONLY（仅普通问答时有值）。 */
+        String answerMode,
         /** 人工工单 ID（转人工时返回）。 */
         String ticketId,
         /** 置信度（0~1）。 */

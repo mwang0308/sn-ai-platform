@@ -22,6 +22,8 @@ public record AgentExecuteResponse(
         String message,
         /** RAG 溯源（可选）。 */
         List<RagSource> sources,
+        /** 回答模式：KB_HIT / KB_MISS_LLM_FALLBACK / LLM_ONLY（仅普通问答时有值）。 */
+        String answerMode,
         /** 是否建议转人工（可选，RAG 置信度不足时）。 */
         boolean needHuman,
         /** 建议追问/下一步提示（可选）。 */

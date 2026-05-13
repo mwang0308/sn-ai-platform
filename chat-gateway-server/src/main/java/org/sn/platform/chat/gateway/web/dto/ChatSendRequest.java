@@ -1,5 +1,4 @@
 package org.sn.platform.chat.gateway.web.dto;
-
 import jakarta.validation.constraints.NotBlank;
 import java.util.Map;
 
@@ -10,7 +9,7 @@ import java.util.Map;
  */
 public record ChatSendRequest(
         /** 会话 ID：为空则由网关生成。 */
-        String sessionId,
+        String conversationId,
         /** 用户 ID。 */
         @NotBlank String userId,
         /** 知识库 ID：用于限定检索范围（MVP 先保留）。 */

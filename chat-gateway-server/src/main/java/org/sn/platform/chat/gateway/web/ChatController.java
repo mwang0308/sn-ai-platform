@@ -32,19 +32,19 @@ public class ChatController {
 
     @PostMapping("/send")
     public ChatSendResponse send(@Valid @RequestBody ChatSendRequest request) {
-        log.info("[ChatController] 收到聊天请求 sessionId={} userId={} knowledgeBaseId={} forceHuman={} inputType={} content={}",
-                request.sessionId(), request.userId(), request.knowledgeBaseId(), request.forceHuman(), request.inputType(), trim(request.content(), 200));
+        log.info("[ChatController] 收到聊天请求 conversationId={} userId={} knowledgeBaseId={} forceHuman={} inputType={} content={}",
+                request.conversationId(), request.userId(), request.knowledgeBaseId(), request.forceHuman(), request.inputType(), trim(request.content(), 200));
         ChatSendResponse response = chatOrchestrator.handle(request);
-        log.info("[ChatController] 聊天请求处理完成 sessionId={} intent={} ticketId={} confidence={} message={}",
-                response.sessionId(), response.intent(), response.ticketId(), response.confidence(), trim(response.message(), 240));
-        sseEmitterRegistry.send(response.sessionId(), "chat", response);
+        log.info("[ChatController] 聊天请求处理完成 conversationId={} intent={} ticketId={} confidence={} message={}",
+                response.conversationId(), response.intent(), response.ticketId(), response.confidence(), trim(response.message(), 240));
+        sseEmitterRegistry.send(response.conversationId(), "chat", response);
         return response;
     }
 
-    @GetMapping(value = "/sse/{sessionId}", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
-    public SseEmitter sse(@PathVariable String sessionId) {
-        log.info("[ChatController] 建立 SSE 订阅 sessionId={}", sessionId);
-        return sseEmitterRegistry.register(sessionId);
+    @GetMapping(value = "/sse/{conversationId}", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    public SseEmitter sse(@PathVariable String conversationId) {
+        log.info("[ChatController] 建立 SSE 订阅 conversationId={}", conversationId);
+        return sseEmitterRegistry.register(conversationId);
     }
 
     private static String trim(String text, int maxLen) {

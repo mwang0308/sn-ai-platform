@@ -8,7 +8,7 @@ import org.springframework.web.socket.TextMessage;
 import org.springframework.web.socket.WebSocketSession;
 
 /**
- * WebSocket 广播器：根据 sessionId 给用户侧/顾问侧连接广播消息。
+ * WebSocket 广播器：根据 conversationId 给用户侧/顾问侧连接广播消息。
  * <p>
  * 说明：ChatWebSocketHandler 负责协议解析与路由，这里只负责“把消息发出去”。
  */
@@ -23,14 +23,14 @@ public class WsBroadcaster {
         this.registry = registry;
     }
 
-    public void toUsers(String sessionId, WsOutboundMessage msg) {
-        for (WebSocketSession s : registry.users(sessionId)) {
+    public void toUsers(String conversationId, WsOutboundMessage msg) {
+        for (WebSocketSession s : registry.users(conversationId)) {
             send(s, msg);
         }
     }
 
-    public void toAdvisors(String sessionId, WsOutboundMessage msg) {
-        for (WebSocketSession s : registry.advisors(sessionId)) {
+    public void toAdvisors(String conversationId, WsOutboundMessage msg) {
+        for (WebSocketSession s : registry.advisors(conversationId)) {
             send(s, msg);
         }
     }

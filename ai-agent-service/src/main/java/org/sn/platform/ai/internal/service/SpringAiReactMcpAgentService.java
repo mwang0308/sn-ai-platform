@@ -66,8 +66,8 @@ public class SpringAiReactMcpAgentService {
         List<ToolDescriptor> tools = listTools();
         List<ToolCallback> wrappedCallbacks = wrapCallbacks(runId, toolCalls, steps);
 
-        log.info("[AutoReAct智能体] 开始执行 runId={} sessionId={} userId={} traceId={} question={}",
-                runId, request.sessionId(), request.userId(), request.traceId(), trim(request.question(), 200));
+        log.info("[AutoReAct智能体] 开始执行 runId={} conversationId={} userId={} traceId={} question={}",
+                runId, request.conversationId(), request.userId(), request.traceId(), trim(request.question(), 200));
         log.info("[AutoReAct智能体] 工具装载完成 runId={} toolsCount={} availableTools={}",
                 runId, tools.size(), toolNames(tools));
 
@@ -185,8 +185,8 @@ public class SpringAiReactMcpAgentService {
     private String buildUserPrompt(ReactAgentExecuteRequest request) {
         StringBuilder sb = new StringBuilder();
         sb.append("用户问题：\n").append(request.question()).append("\n\n");
-        if (StringUtils.hasText(request.sessionId())) {
-            sb.append("sessionId=").append(request.sessionId()).append('\n');
+        if (StringUtils.hasText(request.conversationId())) {
+            sb.append("conversationId=").append(request.conversationId()).append('\n');
         }
         if (StringUtils.hasText(request.userId())) {
             sb.append("userId=").append(request.userId()).append('\n');

@@ -10,6 +10,8 @@ public record RagAnswerResponse(
         String answer,
         /** 溯源列表：命中的依据片段。 */
         List<RagSource> sources,
+        /** 回答模式：KB_HIT / KB_MISS_LLM_FALLBACK / LLM_ONLY。 */
+        String answerMode,
         /** 置信度：0~1。 */
         double confidence,
         /** 是否建议转人工：召回不足/不确定时置为 true。 */
