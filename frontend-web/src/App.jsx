@@ -2771,6 +2771,8 @@ function ChatView() {
   const [pendingInteraction, setPendingInteraction] = useState({});
   const [manualAmount, setManualAmount] = useState("128.00");
   const [uploadInfo, setUploadInfo] = useState("通讯费电子发票-中国移动-2026年05月-128.00元");
+  const [chatDirectories, setChatDirectories] = useState([]);
+  const [chatKnowledgeBaseId, setChatKnowledgeBaseId] = useState("");
 
   const normalizePayload = (payload) => (
     payload && typeof payload === "object" && !Array.isArray(payload) ? payload : {}
@@ -2851,6 +2853,33 @@ function ChatView() {
     };
   }, [sessionId, wsRole, advisorName]);
 
+  useEffect(() => {
+    let cancelled = false;
+    const loadChatDirectories = async () => {
+      try {
+        const res = await fetch(`${KB_API}/directories`);
+        if (!res.ok) {
+          throw new Error(`HTTP ${res.status}`);
+        }
+        const data = await res.json();
+        const dirs = Array.isArray(data) ? data : [];
+        if (cancelled) {
+          return;
+        }
+        setChatDirectories(dirs);
+        setChatKnowledgeBaseId((current) => current || dirs[0]?.id || "");
+      } catch (e) {
+        if (!cancelled) {
+          setStatus(`知识库目录加载失败: ${e?.message || "unknown error"}`);
+        }
+      }
+    };
+    void loadChatDirectories();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   const startNewSession = () => {
     setSessionId(createSessionId());
     setMessages([]);
@@ -2859,6 +2888,37 @@ function ChatView() {
     setStatus("已切换到新会话");
     setForceHuman(false);
     setPendingInteraction({});
+  };
+
+  const loadChatHistory = async () => {
+    const id = (sessionId || "").trim();
+    if (!id) {
+      setStatus("请先输入会话ID");
+      return;
+    }
+    try {
+      const res = await fetch(`${CHAT_API}/sessions/${encodeURIComponent(id)}/messages`);
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}`);
+      }
+      const data = await res.json();
+      const restored = Array.isArray(data.messages)
+        ? data.messages.map((item) => ({
+            role: String(item.role || "").toUpperCase() === "USER" ? "USER" : "assistant",
+            title: String(item.role || "").toUpperCase() === "USER" ? "用户" : (item.sender || "AI"),
+            body: item.content || "",
+            intent: item.intent || "",
+            createdAt: item.createdAt || ""
+          }))
+        : [];
+      setMessages(restored);
+      const lastIntentMessage = [...restored].reverse().find((item) => item.intent);
+      setLastIntent(lastIntentMessage?.intent || "");
+      setPendingInteraction({});
+      setStatus(restored.length ? `已恢复 ${restored.length} 条历史消息` : "当前会话暂无历史消息");
+    } catch (e) {
+      setStatus(`恢复历史失败: ${e?.message || "unknown error"}`);
+    }
   };
 
   const sendMessage = async () => {
@@ -2876,6 +2936,7 @@ function ChatView() {
           role: wsRole,
           userId: "u-001",
           advisorName: wsRole === "ADVISOR" ? advisorName : undefined,
+          knowledgeBaseId: chatKnowledgeBaseId || undefined,
           traceId: `t-${Date.now()}`,
           content: text,
           forceHuman: wsRole === "USER" ? forceHuman : false
@@ -2896,6 +2957,7 @@ function ChatView() {
           body: JSON.stringify({
             conversationId: sessionId || null,
             userId: "u-001",
+            knowledgeBaseId: chatKnowledgeBaseId || null,
             traceId: `t-${Date.now()}`,
             inputType: "text",
             content: text,
@@ -2939,6 +3001,7 @@ function ChatView() {
           conversationId: sessionId,
           role: wsRole,
           userId: "u-001",
+          knowledgeBaseId: chatKnowledgeBaseId || undefined,
           traceId: `t-${Date.now()}`,
           slotValues,
           forceHuman: false
@@ -2954,6 +3017,7 @@ function ChatView() {
         body: JSON.stringify({
           conversationId: sessionId || null,
           userId: "u-001",
+          knowledgeBaseId: chatKnowledgeBaseId || null,
           traceId: `t-${Date.now()}`,
           inputType: "form",
           content: "",
@@ -3142,11 +3206,29 @@ function ChatView() {
         <h2>意图识别</h2>
         <p>当前意图: {lastIntent || "-"}</p>
         <p>会话: {sessionId ? sessionId.slice(0, 12) + "..." : "-"}</p>
+        <div className="form-group chat-kb-picker">
+          <label>知识库 / 目录</label>
+          <select
+            value={chatKnowledgeBaseId}
+            onChange={(e) => setChatKnowledgeBaseId(e.target.value)}
+          >
+            <option value="">不限定知识库</option>
+            {chatDirectories.map((item) => (
+              <option key={item.id} value={item.id}>{item.name || item.id}</option>
+            ))}
+          </select>
+          <span>
+            {chatKnowledgeBaseId
+              ? (chatDirectories.find((item) => item.id === chatKnowledgeBaseId)?.description || "当前聊天会按该目录检索知识片段。")
+              : "未选择时不会限定目录，可能导致知识库问题无法命中。"}
+          </span>
+        </div>
         <div className="form-group">
           <label>会话ID（同一会话用于桥接）</label>
           <input value={sessionId} onChange={(e) => setSessionId(e.target.value)} />
           <div className="button-row" style={{ marginTop: 8 }}>
             <button className="secondary" onClick={startNewSession}>新会话</button>
+            <button className="secondary" onClick={loadChatHistory}>恢复记录</button>
           </div>
         </div>
         <div className="form-group">

@@ -1,6 +1,7 @@
 package org.sn.platform.chat.gateway.persistence;
 
 import java.time.Instant;
+import java.util.List;
 import java.util.Optional;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -66,6 +67,14 @@ public class ConversationLogService {
                     conversationId, s.get().getStatus(), ex);
             return ChatSessionStatus.ACTIVE;
         }
+    }
+
+    @Transactional(readOnly = true)
+    public List<ConversationMessageEntity> loadMessages(String conversationId) {
+        if (conversationId == null || conversationId.isBlank()) {
+            return List.of();
+        }
+        return messageRepo.findTop200ByConversationIdOrderByCreatedAtAsc(conversationId.trim());
     }
 
     @Transactional

@@ -1,9 +1,12 @@
 package org.sn.platform.chat.gateway.web;
 
 import jakarta.validation.Valid;
+import java.util.List;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.sn.platform.chat.gateway.core.ChatOrchestrator;
+import org.sn.platform.chat.gateway.persistence.ConversationLogService;
+import org.sn.platform.chat.gateway.persistence.ConversationMessageEntity;
 import org.sn.platform.chat.gateway.push.SseEmitterRegistry;
 import org.sn.platform.chat.gateway.web.dto.ChatSendRequest;
 import org.sn.platform.chat.gateway.web.dto.ChatSendResponse;
@@ -24,10 +27,16 @@ public class ChatController {
 
     private final ChatOrchestrator chatOrchestrator;
     private final SseEmitterRegistry sseEmitterRegistry;
+    private final ConversationLogService conversationLogService;
 
-    public ChatController(ChatOrchestrator chatOrchestrator, SseEmitterRegistry sseEmitterRegistry) {
+    public ChatController(
+            ChatOrchestrator chatOrchestrator,
+            SseEmitterRegistry sseEmitterRegistry,
+            ConversationLogService conversationLogService
+    ) {
         this.chatOrchestrator = chatOrchestrator;
         this.sseEmitterRegistry = sseEmitterRegistry;
+        this.conversationLogService = conversationLogService;
     }
 
     @PostMapping("/send")
@@ -45,6 +54,41 @@ public class ChatController {
     public SseEmitter sse(@PathVariable String conversationId) {
         log.info("[ChatController] 建立 SSE 订阅 conversationId={}", conversationId);
         return sseEmitterRegistry.register(conversationId);
+    }
+
+    @GetMapping("/sessions/{conversationId}/messages")
+    public ChatHistoryResponse messages(@PathVariable String conversationId) {
+        List<ChatHistoryMessage> messages = conversationLogService.loadMessages(conversationId).stream()
+                .map(ChatHistoryMessage::from)
+                .toList();
+        return new ChatHistoryResponse(conversationId, messages);
+    }
+
+    public record ChatHistoryResponse(String conversationId, List<ChatHistoryMessage> messages) {
+    }
+
+    public record ChatHistoryMessage(
+            Long id,
+            String role,
+            String sender,
+            String content,
+            String intent,
+            String ticketId,
+            Double confidence,
+            String createdAt
+    ) {
+        static ChatHistoryMessage from(ConversationMessageEntity entity) {
+            return new ChatHistoryMessage(
+                    entity.getId(),
+                    entity.getRole(),
+                    entity.getSender(),
+                    entity.getContent(),
+                    entity.getIntent(),
+                    entity.getTicketId(),
+                    entity.getConfidence(),
+                    entity.getCreatedAt() == null ? null : entity.getCreatedAt().toString()
+            );
+        }
     }
 
     private static String trim(String text, int maxLen) {

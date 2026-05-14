@@ -157,7 +157,7 @@ public class RagAgentService {
 
     public RagAnswerResponse answer(RagAnswerRequest request) {
         AnswerContext context = prepareAnswerContext(request, null);
-        String answer = generateAnswer(context.question(), context.sources());
+        String answer = generateAnswer(context);
         logPhaseInfo("FINAL", "sync-answer-finished",
                 "conversationId", request.conversationId(),
                 "knowledgeBaseId", request.knowledgeBaseId(),
@@ -262,7 +262,7 @@ public class RagAgentService {
             AnswerContext context,
             Consumer<RagStreamEvent> eventConsumer
     ) {
-        PromptBundle prompts = buildPromptBundle(context.question(), context.sources(), message -> emit(eventConsumer, new RagStreamEvent(
+        PromptBundle prompts = buildPromptBundle(context.question(), context.sources(), context.memory(), message -> emit(eventConsumer, new RagStreamEvent(
                 "status",
                 effectiveConversationId,
                 request.knowledgeBaseId(),
@@ -461,6 +461,11 @@ public class RagAgentService {
                     : "已命中知识片段，开始润色回答。";
         }
 
+        ConversationHistoryService.ChatMemoryContext memory = conversationHistoryService.buildChatMemory(
+                request.conversationId(),
+                request.userId()
+        );
+
         return new AnswerContext(
                 question,
                 shouldSearchKb,
@@ -470,7 +475,8 @@ public class RagAgentService {
                 needHuman,
                 kbLowConfidence,
                 searchingMessage,
-                retrievalMessage
+                retrievalMessage,
+                memory
         );
     }
 
@@ -980,8 +986,8 @@ public class RagAgentService {
         return FrontIndexRuleType.PARENT_CHILD.name().equalsIgnoreCase(chunkRuleType);
     }
 
-    private String generateAnswer(String question, List<RagSource> sources) {
-        PromptBundle prompts = buildPromptBundle(question, sources, null);
+    private String generateAnswer(AnswerContext context) {
+        PromptBundle prompts = buildPromptBundle(context.question(), context.sources(), context.memory(), null);
         try {
             String answer = callModelWithTimeout(prompts.systemPrompt(), prompts.userPrompt());
             if (StringUtils.hasText(answer)) {
@@ -990,9 +996,9 @@ public class RagAgentService {
         } catch (Exception ex) {
             logPhaseWarn("GEN", "llm-answer-failed-template-fallback",
                     "error", ex.getMessage(),
-                    "question", safeTrim(question, 160));
+                    "question", safeTrim(context.question(), 160));
         }
-        return buildTemplateFallback(question, sources);
+        return buildTemplateFallback(context.question(), context.sources());
     }
 
     private String callModelWithTimeout(String systemPrompt, String userPrompt)
@@ -1007,9 +1013,15 @@ public class RagAgentService {
         }
     }
 
-    private PromptBundle buildPromptBundle(String question, List<RagSource> sources, Consumer<String> progressConsumer) {
+    private PromptBundle buildPromptBundle(
+            String question,
+            List<RagSource> sources,
+            ConversationHistoryService.ChatMemoryContext memory,
+            Consumer<String> progressConsumer
+    ) {
         String systemPrompt;
         String userPrompt;
+        String memoryPrompt = buildMemoryPrompt(memory);
         if (sources == null || sources.isEmpty()) {
             systemPrompt = """
                     你是企业智能客服助手。
@@ -1019,8 +1031,9 @@ public class RagAgentService {
                     2. 不要假装引用了知识库。
                     3. 如果问题依赖企业内部制度、流程或实时信息，而你无法确认，就明确说明并提示用户补充资料或转人工。
                     4. 优先使用自然语言段落或编号列表回答，不要输出 Markdown 表格，不要输出 HTML 标签。
+                    5. 会话记忆只用于理解上下文和指代；当前用户问题优先级最高。
                     """;
-            userPrompt = "用户问题：\n" + question;
+            userPrompt = memoryPrompt + "用户问题：\n" + question;
         } else {
             String kbContext = buildPromptEvidenceContext(question, sources, progressConsumer);
             systemPrompt = """
@@ -1033,10 +1046,34 @@ public class RagAgentService {
                     4. 不要编造不存在的制度、金额、联系人或系统地址。
                     5. 优先使用自然语言段落或编号列表回答，不要输出 Markdown 表格，不要输出 HTML 标签。
                     6. 优先综合证据结论，不要逐字复述整段原文。
+                    7. 会话记忆只用于理解上下文和指代；涉及企业规则、金额、流程时必须以知识库证据为准。
                     """;
-            userPrompt = "用户问题：\n" + question + "\n\n知识库证据：\n" + kbContext;
+            userPrompt = memoryPrompt + "用户问题：\n" + question + "\n\n知识库证据：\n" + kbContext;
         }
         return new PromptBundle(systemPrompt, userPrompt);
+    }
+
+    private String buildMemoryPrompt(ConversationHistoryService.ChatMemoryContext memory) {
+        if (memory == null || !memory.hasMemory()) {
+            return "";
+        }
+        StringBuilder prompt = new StringBuilder("会话记忆（仅用于理解上下文，不可替代当前问题或知识库证据）：\n");
+        if (!memory.recentTurns().isEmpty()) {
+            prompt.append("最近对话：\n");
+            memory.recentTurns().stream()
+                    .filter(turn -> StringUtils.hasText(turn.content()))
+                    .limit(8)
+                    .forEach(turn -> prompt
+                            .append("- ")
+                            .append(StringUtils.hasText(turn.role()) ? turn.role().trim() : "UNKNOWN")
+                            .append(": ")
+                            .append(safeTrim(turn.content(), 180))
+                            .append("\n"));
+        }
+        if (StringUtils.hasText(memory.longTermMemory())) {
+            prompt.append("长期摘要：").append(safeTrim(memory.longTermMemory(), 360)).append("\n");
+        }
+        return prompt.append("\n").toString();
     }
 
     private String buildPromptEvidenceContext(String question, List<RagSource> sources, Consumer<String> progressConsumer) {
@@ -1731,7 +1768,8 @@ public class RagAgentService {
             boolean needHuman,
             boolean kbLowConfidence,
             String searchingMessage,
-            String retrievalMessage
+            String retrievalMessage,
+            ConversationHistoryService.ChatMemoryContext memory
     ) {
     }
 }

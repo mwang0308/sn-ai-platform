@@ -195,6 +195,14 @@ public class ConversationHistoryService {
     }
 
     @Transactional(readOnly = true)
+    public ChatMemoryContext buildChatMemory(String conversationId, String userId) {
+        return new ChatMemoryContext(
+                loadRecentTurns(conversationId),
+                buildLongTermMemory(userId, conversationId)
+        );
+    }
+
+    @Transactional(readOnly = true)
     public String buildLongTermMemory(String userId, String currentConversationId) {
         if (!StringUtils.hasText(userId)) {
             return "";
@@ -298,5 +306,19 @@ public class ConversationHistoryService {
     }
 
     public record RagRoundPersistence(String conversationId, Long assistantMessageId) {
+    }
+
+    public record ChatMemoryContext(
+            List<IntentDecisionContext.ConversationTurn> recentTurns,
+            String longTermMemory
+    ) {
+        public ChatMemoryContext {
+            recentTurns = recentTurns == null ? List.of() : List.copyOf(recentTurns);
+            longTermMemory = longTermMemory == null ? "" : longTermMemory.trim();
+        }
+
+        public boolean hasMemory() {
+            return !recentTurns.isEmpty() || StringUtils.hasText(longTermMemory);
+        }
     }
 }

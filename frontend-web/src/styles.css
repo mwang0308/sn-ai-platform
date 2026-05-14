@@ -1410,6 +1410,7 @@ button:disabled {
 
 .input-area input,
 .form-group input,
+.form-group select,
 .form-group textarea,
 .toolbar select,
 .param-item select {
@@ -2288,6 +2289,22 @@ button:disabled {
   display: block;
   margin-bottom: 6px;
   color: #555;
+}
+
+.left-sidebar .form-group label {
+  color: rgba(255, 255, 255, 0.86);
+}
+
+.chat-kb-picker select {
+  width: 100%;
+}
+
+.chat-kb-picker span {
+  display: block;
+  margin-top: 6px;
+  color: rgba(255, 255, 255, 0.72);
+  font-size: 12px;
+  line-height: 1.45;
 }
 
 .modal {
