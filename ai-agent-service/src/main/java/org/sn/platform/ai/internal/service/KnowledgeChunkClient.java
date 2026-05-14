@@ -40,7 +40,7 @@ public class KnowledgeChunkClient {
                     });
             return response == null ? Map.of() : new LinkedHashMap<>(response);
         } catch (Exception ex) {
-            log.warn("[KnowledgeChunkClient] 加载父分片文本失败 chunkIds={} error={}", chunkIds.size(), ex.getMessage());
+            log.warn("[KnowledgeChunkClient] 加载父分片文本失败 chunkIds={} error={}", chunkIds.size(), ex.getMessage(), ex);
             return Map.of();
         }
     }

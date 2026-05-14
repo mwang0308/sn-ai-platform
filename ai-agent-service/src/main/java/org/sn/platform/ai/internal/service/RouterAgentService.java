@@ -112,8 +112,8 @@ public class RouterAgentService {
                             c.getClass().getSimpleName(), r.get().intent(), r.get().confidence(), r.get().reason());
                     return r.get();
                 }
-            } catch (Exception ignored) {
-                log.warn("[RouterAgent] 分类器执行失败 classifier={} error={}", c.getClass().getSimpleName(), ignored.getMessage());
+            } catch (Exception ex) {
+                log.warn("[RouterAgent] 分类器执行失败 classifier={} error={}", c.getClass().getSimpleName(), ex.getMessage(), ex);
             }
         }
 

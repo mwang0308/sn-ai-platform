@@ -2,6 +2,7 @@ package org.sn.platform.ai.internal.dto.exec;
 
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotNull;
+import java.io.Serializable;
 import org.sn.platform.ai.internal.dto.ChatInput;
 
 /**
@@ -10,6 +11,6 @@ import org.sn.platform.ai.internal.dto.ChatInput;
 public record AgentExecuteRequest(
         /** 统一聊天输入模型。 */
         @Valid @NotNull ChatInput input
-) {
+) implements Serializable {
+    private static final long serialVersionUID = 1L;
 }
-

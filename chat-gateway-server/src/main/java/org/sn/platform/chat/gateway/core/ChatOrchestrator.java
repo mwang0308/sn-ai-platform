@@ -1,5 +1,6 @@
 package org.sn.platform.chat.gateway.core;
 
+import feign.RetryableException;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -11,6 +12,7 @@ import org.sn.platform.chat.gateway.internal.agent.AgentExecuteRequest;
 import org.sn.platform.chat.gateway.internal.agent.AgentExecuteResponse;
 import org.sn.platform.chat.gateway.internal.agent.ChatInput;
 import org.sn.platform.chat.gateway.internal.agent.IntentType;
+import org.sn.platform.chat.gateway.internal.agent.NextAction;
 import org.sn.platform.chat.gateway.internal.agent.RagSource;
 import org.sn.platform.chat.gateway.internal.system.CreateHumanTicketRequest;
 import org.sn.platform.chat.gateway.internal.system.HotwordRecordRequest;
@@ -84,7 +86,7 @@ public class ChatOrchestrator {
         try {
             systemServerClient.recordHotword(new HotwordRecordRequest(content, null));
         } catch (Exception ex) {
-            log.warn("[ChatOrchestrator] 热词记录失败 conversationId={} error={}", conversationId, ex.getMessage());
+            log.warn("[ChatOrchestrator] 热词记录失败 conversationId={} error={}", conversationId, ex.getMessage(), ex);
         }
     }
 
@@ -99,7 +101,41 @@ public class ChatOrchestrator {
                 request.slotValues(),
                 request.forceHuman()
         );
-        return aiAgentClient.execute(new AgentExecuteRequest(input));
+        try {
+            return aiAgentClient.execute(new AgentExecuteRequest(input));
+        } catch (RetryableException ex) {
+            log.warn("[ChatOrchestrator] 调用 ai-agent-service 超时 conversationId={} userId={} error={}",
+                    conversationId, request.userId(), ex.getMessage(), ex);
+            return agentUnavailableResponse(
+                    "AI 服务响应超时，请稍后重试；如果问题紧急，可以点击转人工。",
+                    "AI_AGENT_TIMEOUT"
+            );
+        } catch (Exception ex) {
+            log.warn("[ChatOrchestrator] 调用 ai-agent-service 失败 conversationId={} userId={} error={}",
+                    conversationId, request.userId(), ex.getMessage(), ex);
+            return agentUnavailableResponse(
+                    "AI 服务暂时不可用，请稍后重试；如果问题紧急，可以点击转人工。",
+                    "AI_AGENT_UNAVAILABLE"
+            );
+        }
+    }
+
+    private AgentExecuteResponse agentUnavailableResponse(String message, String errorCode) {
+        return new AgentExecuteResponse(
+                "RUN-" + UUID.randomUUID(),
+                IntentType.GENERAL_QA,
+                NextAction.ASK_CLARIFYING_QUESTION,
+                0.0,
+                message,
+                List.of(),
+                "ERROR",
+                true,
+                "请稍后重试或转人工。",
+                List.of(),
+                List.of(),
+                Map.of("errorCode", errorCode),
+                List.of()
+        );
     }
 
     private String handleHumanTicketIfNeeded(String conversationId, ChatSendRequest request, AgentExecuteResponse exec) {

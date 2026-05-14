@@ -11,6 +11,8 @@ import java.util.Optional;
 import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.sn.platform.ai.internal.dto.ChatInput;
 import org.sn.platform.ai.internal.dto.exec.AgentAction;
 import org.sn.platform.ai.internal.dto.exec.AgentActionType;
@@ -36,6 +38,7 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class ExpenseFlowService {
 
+    private static final Logger log = LoggerFactory.getLogger(ExpenseFlowService.class);
     private static final Pattern AMOUNT_PATTERN = Pattern.compile("(?:金额|amt|amount)\\s*[:：]?\\s*([0-9]+(?:\\.[0-9]{1,2})?)");
     private static final List<String> REQUIRED_EXPENSE_FIELDS = List.of("costCenter", "imageInfo", "amount", "expenseContent");
 
@@ -122,36 +125,12 @@ public class ExpenseFlowService {
 
         String content = input.content() == null ? "" : input.content().trim();
         Map<String, Object> slotValues = input.slotValues() == null ? Map.of() : input.slotValues();
-        String costCenter = firstNonBlank(toTrimmedText(slotValues.get("costCenter")), caze.getCostCenter());
-        String imageInfo = extractImageInfo(slotValues, content, caze.getImageInfo());
-        String expenseContent = extractExpenseContent(slotValues, content, caze.getExpenseContent());
-        BigDecimal currentAmount = extractAmount(slotValues, content);
-        BigDecimal amount = currentAmount != null ? currentAmount : caze.getClaimedAmount();
+        Map<String, Object> workflowSlots = buildWorkflowSlots(caze, slotValues, content);
         Map<String, String> slotErrors = validateSlotValues(slotValues);
-
-        // 读取已有步骤，决定下一步（多轮：parse -> create）
-        long existingSteps = stepRepo.countByCaseId(caze.getCaseId());
-        boolean alreadyParsed = existingSteps >= 1;
-        boolean alreadyCreated = existingSteps >= 2;
-
-        boolean imageProvided = !imageInfo.isBlank();
-        boolean invoiceProvided = alreadyParsed || imageProvided || Boolean.TRUE.equals(caze.getInvoiceProvided());
-        String mergedContent = firstNonBlank(expenseContent, safeText(caze.getLastUserContent()));
         boolean shouldResumeGraph = "WAITING_USER_INPUT".equalsIgnoreCase(caze.getStatus());
-
-        caze.setInvoiceProvided(invoiceProvided);
-        caze.setClaimedAmount(amount);
-        caze.setCostCenter(trimToNull(costCenter, 128));
-        caze.setImageInfo(trimToNull(imageInfo, 4000));
-        caze.setExpenseContent(trimToNull(expenseContent, 2000));
-        caze.setLastUserContent(trim(mergedContent, 2000));
-        if (alreadyCreated) {
-            caze.setStatus("DONE");
-        } else if (alreadyParsed) {
-            caze.setStatus("PARSED");
-        } else {
-            caze.setStatus("COLLECTING");
-        }
+        applySlotsToCase(caze, workflowSlots);
+        caze.setLastUserContent(trim(content, 2000));
+        caze.setStatus(shouldResumeGraph ? "WAITING_USER_INPUT" : "RUNNING");
         caseRepo.save(caze);
         steps.add(ReAct.action("EXPENSE", "通过 LangGraph4j 执行报账图（validate -> interrupt/resume -> MCP tools）", Map.of(
                 "caseId", caze.getCaseId(),
@@ -164,15 +143,16 @@ public class ExpenseFlowService {
                     caze.getCaseId(),
                     caze.getConversationId(),
                     caze.getUserId(),
-                    costCenter,
-                    imageInfo,
-                    amount,
-                    mergedContent,
-                    alreadyParsed,
-                    alreadyCreated,
+                    workflowSlots,
+                    caze.getCurrentStep(),
+                    isUserValidated(caze),
+                    Boolean.TRUE.equals(caze.getInvoiceProvided()),
+                    "DONE".equalsIgnoreCase(caze.getStatus()),
                     shouldResumeGraph
             ));
         } catch (Exception ex) {
+            log.error("[ExpenseFlow] LangGraph4j 报账图执行失败 caseId={} conversationId={} userId={}",
+                    caze.getCaseId(), caze.getConversationId(), caze.getUserId(), ex);
             steps.add(ReAct.observation("EXPENSE", "LangGraph4j 报账图执行失败", Map.of(
                     "caseId", caze.getCaseId(),
                     "error", ex.getMessage()
@@ -187,15 +167,15 @@ public class ExpenseFlowService {
         }
 
         Map<String, Object> graphSlotValues = graphResult.slotValues();
-        String finalCostCenter = toTrimmedText(graphSlotValues.get("costCenter"));
-        String finalImageInfo = toTrimmedText(graphSlotValues.get("imageInfo"));
-        String finalExpenseContent = toTrimmedText(graphSlotValues.get("expenseContent"));
-        BigDecimal finalAmount = extractAmount(graphSlotValues, mergedContent);
-        caze.setCostCenter(trimToNull(finalCostCenter, 128));
-        caze.setImageInfo(trimToNull(finalImageInfo, 4000));
-        caze.setExpenseContent(trimToNull(finalExpenseContent, 2000));
-        caze.setClaimedAmount(finalAmount);
-        caze.setInvoiceProvided(graphResult.invoiceParsed() || !finalImageInfo.isBlank());
+        applySlotsToCase(caze, graphSlotValues);
+        caze.setInvoiceProvided(graphResult.invoiceParsed());
+        caze.setAmountConfirmed(Boolean.TRUE.equals(toBoolean(graphSlotValues.get("amountConfirmed"))));
+        caze.setCurrentStep(trimToNull(graphResult.currentStep(), 64));
+        caze.setWorkflowPayloadJson(writeJson(Map.of(
+                "promptPayload", graphResult.promptPayload(),
+                "slotValues", graphSlotValues,
+                "toolTrace", graphResult.toolTrace()
+        )));
 
         if (graphResult.waitingUserInput()) {
             caze.setStatus("WAITING_USER_INPUT");
@@ -205,47 +185,41 @@ public class ExpenseFlowService {
                     "resumed", graphResult.resumed()
             )));
             return ExpenseResult.waitUser(
-                    buildWaitMessage(graphResult.missingFields(), slotErrors),
+                    firstNonBlank(graphResult.promptMessage(), buildWaitMessage(graphResult.missingFields(), slotErrors)),
                     graphResult.missingFields(),
-                    buildSlotPromptPayload(graphResult.missingFields(), slotErrors, caze.getCaseId(), finalCostCenter, finalImageInfo, finalAmount, finalExpenseContent)
+                    buildGraphPromptPayload(graphResult, slotErrors, caze.getCaseId())
             );
         }
 
-        int stepNo = (int) existingSteps;
-        if (!alreadyParsed && !graphResult.parseToolResponse().isBlank()) {
-            saveToolCall(runId, graphResult.parseToolName(), graphResult.parseToolRequest(), graphResult.parseToolResponse(), true);
-            saveExpenseStep(caze.getCaseId(), ++stepNo, "PARSE_INVOICE", graphResult.parseToolResponse());
+        int stepNo = (int) stepRepo.countByCaseId(caze.getCaseId());
+        for (Map<String, Object> trace : graphResult.toolTrace()) {
+            String tool = toTrimmedText(trace.get("tool"));
+            String requestJson = toTrimmedText(trace.get("requestJson"));
+            String responseText = toTrimmedText(trace.get("responseText"));
+            saveToolCall(runId, tool, requestJson, responseText, true);
+            saveExpenseStep(caze.getCaseId(), ++stepNo, tool.toUpperCase(), responseText);
             steps.add(ReAct.observation("EXPENSE", "LangGraph4j 节点 execute_invoice_parse 执行完成", Map.of(
-                    "tool", graphResult.parseToolName(),
-                    "toolResult", trim(graphResult.parseToolResponse(), 400)
-            )));
-        }
-        if (!alreadyCreated && !graphResult.createToolResponse().isBlank()) {
-            saveToolCall(runId, graphResult.createToolName(), graphResult.createToolRequest(), graphResult.createToolResponse(), true);
-            saveExpenseStep(caze.getCaseId(), ++stepNo, "CREATE_EXPENSE", graphResult.createToolResponse());
-            steps.add(ReAct.observation("EXPENSE", "LangGraph4j 节点 execute_expense_create 执行完成", Map.of(
-                    "tool", graphResult.createToolName(),
-                    "toolResult", trim(graphResult.createToolResponse(), 400)
+                    "tool", tool,
+                    "toolResult", trim(responseText, 400)
             )));
         }
 
-        caze.setStatus(graphResult.expenseCreated() ? "DONE" : (graphResult.invoiceParsed() ? "PARSED" : "COLLECTING"));
+        caze.setStatus(graphResult.terminated() ? "CLOSED" : (graphResult.expenseCreated() ? "DONE" : "RUNNING"));
         caze.setUpdatedAt(Instant.now());
         caseRepo.save(caze);
 
-        if (!graphResult.expenseCreated()) {
-            return ExpenseResult.waitUser("报销流程推进未完成，请继续发送信息。", List.of(), Map.of(
-                    "mode", "expense_interrupt_resume",
-                    "requiredSlots", List.of(),
-                    "slotFields", List.of(),
-                    "slotErrors", Map.of(),
-                    "waitingUserInput", false
-            ));
+        if (graphResult.terminated()) {
+            return new ExpenseResult(graphResult.finalMessage(), List.of(), List.of(), false, null);
         }
 
         return new ExpenseResult(
                 graphResult.finalMessage(),
-                List.of(new AgentAction(AgentActionType.START_EXPENSE_FLOW, Map.of("status", "DONE"))),
+                List.of(new AgentAction(AgentActionType.START_EXPENSE_FLOW, Map.of(
+                        "status", "DONE",
+                        "caseId", caze.getCaseId(),
+                        "expenseType", caze.getExpenseType(),
+                        "amount", caze.getClaimedAmount() == null ? "" : caze.getClaimedAmount().toPlainString()
+                ))),
                 List.of(),
                 false,
                 null
@@ -260,7 +234,8 @@ public class ExpenseFlowService {
         if (m.find()) {
             try {
                 return new BigDecimal(m.group(1));
-            } catch (Exception ignored) {
+            } catch (Exception ex) {
+                log.debug("[ExpenseFlow] 从文本正则结果解析金额失败 text={} amount={}", trim(text, 200), m.group(1), ex);
                 return null;
             }
         }
@@ -270,10 +245,146 @@ public class ExpenseFlowService {
             if (t.matches("^[0-9]+(?:\\.[0-9]{1,2})?$")) {
                 return new BigDecimal(t);
             }
-        } catch (Exception ignored) {
-            // ignore
+        } catch (Exception ex) {
+            log.debug("[ExpenseFlow] 从纯数字文本解析金额失败 text={}", trim(text, 200), ex);
         }
         return null;
+    }
+
+    private static boolean isUserValidated(ExpenseCaseEntity caze) {
+        if (caze == null) {
+            return false;
+        }
+        String currentStep = caze.getCurrentStep();
+        if (currentStep == null || currentStep.isBlank()) {
+            return hasText(caze.getCompanyCode())
+                    || hasText(caze.getCostCenter())
+                    || hasText(caze.getProfitCenter())
+                    || hasText(caze.getSelectedImageId())
+                    || hasText(caze.getImageInfo())
+                    || caze.getClaimedAmount() != null;
+        }
+        return !List.of(
+                "START",
+                "CHOOSE_EXPENSE_TYPE",
+                "VALIDATE_USER",
+                "USER_VALIDATE_FAILED"
+        ).contains(currentStep.trim().toUpperCase());
+    }
+
+    private static boolean hasText(String value) {
+        return value != null && !value.trim().isBlank();
+    }
+
+    private Map<String, Object> buildWorkflowSlots(ExpenseCaseEntity caze, Map<String, Object> inputSlots, String content) {
+        Map<String, Object> slots = new LinkedHashMap<>();
+        putIfText(slots, "expenseType", firstNonBlank(toTrimmedText(inputSlots.get("expenseType")), toTrimmedText(inputSlots.get("selectedExpenseType")), caze.getExpenseType()));
+        putIfText(slots, "detectedExpenseType", detectExpenseType(content));
+        putIfText(slots, "expenseTypeName", caze.getExpenseTypeName());
+        putIfText(slots, "companyCode", firstNonBlank(toTrimmedText(inputSlots.get("companyCode")), caze.getCompanyCode()));
+        putIfText(slots, "companyName", caze.getCompanyName());
+        putIfText(slots, "costCenter", firstNonBlank(toTrimmedText(inputSlots.get("costCenter")), caze.getCostCenter()));
+        putIfText(slots, "costCenterName", caze.getCostCenterName());
+        putIfText(slots, "profitCenter", firstNonBlank(toTrimmedText(inputSlots.get("profitCenter")), caze.getProfitCenter()));
+        putIfText(slots, "profitCenterName", caze.getProfitCenterName());
+        putIfText(slots, "selectedImageId", firstNonBlank(toTrimmedText(inputSlots.get("selectedImageId")), caze.getSelectedImageId()));
+        putIfText(slots, "applicationId", firstNonBlank(toTrimmedText(inputSlots.get("applicationId")), caze.getApplicationId()));
+        putIfText(slots, "imageInfo", extractImageInfo(inputSlots, content, caze.getImageInfo()));
+        putIfText(slots, "expenseContent", extractExpenseContent(inputSlots, content, caze.getExpenseContent()));
+        BigDecimal amount = extractAmount(inputSlots, content);
+        if (amount == null) {
+            amount = caze.getClaimedAmount();
+        }
+        if (amount != null) {
+            slots.put("amount", amount.toPlainString());
+        }
+        Object confirmed = firstPresent(inputSlots.get("amountConfirmed"), inputSlots.get("confirmAmount"), caze.getAmountConfirmed());
+        if (confirmed != null) {
+            slots.put("amountConfirmed", confirmed);
+        }
+        return slots;
+    }
+
+    private void applySlotsToCase(ExpenseCaseEntity caze, Map<String, Object> slots) {
+        caze.setExpenseType(trimToNull(toTrimmedText(slots.get("expenseType")), 64));
+        caze.setExpenseTypeName(trimToNull(toTrimmedText(slots.get("expenseTypeName")), 128));
+        caze.setCompanyCode(trimToNull(toTrimmedText(slots.get("companyCode")), 64));
+        caze.setCompanyName(trimToNull(toTrimmedText(slots.get("companyName")), 128));
+        caze.setCostCenter(trimToNull(toTrimmedText(slots.get("costCenter")), 128));
+        caze.setCostCenterName(trimToNull(toTrimmedText(slots.get("costCenterName")), 128));
+        caze.setProfitCenter(trimToNull(toTrimmedText(slots.get("profitCenter")), 128));
+        caze.setProfitCenterName(trimToNull(toTrimmedText(slots.get("profitCenterName")), 128));
+        caze.setSelectedImageId(trimToNull(toTrimmedText(slots.get("selectedImageId")), 128));
+        caze.setApplicationId(trimToNull(toTrimmedText(slots.get("applicationId")), 128));
+        caze.setImageInfo(trimToNull(toTrimmedText(slots.get("imageInfo")), 4000));
+        caze.setExpenseContent(trimToNull(toTrimmedText(slots.get("expenseContent")), 2000));
+        BigDecimal amount = extractAmount(slots, "");
+        caze.setClaimedAmount(amount);
+        caze.setAmountConfirmed(toBoolean(slots.get("amountConfirmed")));
+    }
+
+    private Map<String, Object> buildGraphPromptPayload(
+            ExpenseLangGraphService.GraphRunResult graphResult,
+            Map<String, String> slotErrors,
+            String caseId
+    ) {
+        Map<String, Object> payload = new LinkedHashMap<>(graphResult.promptPayload());
+        payload.put("mode", payload.getOrDefault("mode", "expense_interrupt_resume"));
+        payload.put("requiredSlots", graphResult.missingFields());
+        payload.put("slotErrors", slotErrors);
+        payload.put("waitingUserInput", true);
+        payload.put("resumeToken", caseId);
+        payload.put("currentStep", graphResult.currentStep());
+        payload.put("currentValues", graphResult.slotValues());
+        return payload;
+    }
+
+    private static void putIfText(Map<String, Object> slots, String key, String value) {
+        if (value != null && !value.isBlank()) {
+            slots.put(key, value.trim());
+        }
+    }
+
+    private static String detectExpenseType(String content) {
+        if (content == null) {
+            return "";
+        }
+        if (content.contains("入托")) {
+            return "CHILDCARE";
+        }
+        if (content.contains("差旅") || content.contains("出差")) {
+            return "TRAVEL";
+        }
+        if (content.contains("事前") || content.contains("申请单")) {
+            return "PRE_APPLICATION";
+        }
+        if (content.contains("通讯") || content.contains("话费")) {
+            return "COMMUNICATION";
+        }
+        return "";
+    }
+
+    private static Object firstPresent(Object... values) {
+        if (values == null) {
+            return null;
+        }
+        for (Object value : values) {
+            if (value != null && !String.valueOf(value).isBlank()) {
+                return value;
+            }
+        }
+        return null;
+    }
+
+    private static Boolean toBoolean(Object value) {
+        if (value instanceof Boolean b) {
+            return b;
+        }
+        if (value == null) {
+            return false;
+        }
+        String text = String.valueOf(value).trim();
+        return "true".equalsIgnoreCase(text) || "1".equals(text) || "确认".equals(text) || "yes".equalsIgnoreCase(text);
     }
 
     private BigDecimal extractAmount(Map<String, Object> slotValues, String text) {
@@ -281,7 +392,8 @@ public class ExpenseFlowService {
         if (amountValue != null && !String.valueOf(amountValue).isBlank()) {
             try {
                 return new BigDecimal(String.valueOf(amountValue).trim());
-            } catch (Exception ignored) {
+            } catch (Exception ex) {
+                log.warn("[ExpenseFlow] slot 金额格式不正确 amount={}", amountValue, ex);
                 return null;
             }
         }
@@ -321,7 +433,8 @@ public class ExpenseFlowService {
         if (amountValue != null && !String.valueOf(amountValue).isBlank()) {
             try {
                 new BigDecimal(String.valueOf(amountValue).trim());
-            } catch (Exception ignored) {
+            } catch (Exception ex) {
+                log.warn("[ExpenseFlow] 校验金额格式失败 amount={}", amountValue, ex);
                 errors.put("amount", "金额格式不正确，请输入数字，例如 128.50");
             }
         }
@@ -497,7 +610,8 @@ public class ExpenseFlowService {
                 }
             }
             return objectMapper.writeValueAsString(o);
-        } catch (Exception ignored) {
+        } catch (Exception ex) {
+            log.warn("[ExpenseFlow] JSON 序列化失败 valueType={}", o == null ? null : o.getClass().getName(), ex);
             return null;
         }
     }

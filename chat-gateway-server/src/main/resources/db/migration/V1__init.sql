@@ -56,7 +56,14 @@ SET @idx_exists := (
       AND table_name = 'conversation_message'
       AND index_name = 'idx_conversation_message_session_id'
 );
-SET @stmt := IF(@idx_exists = 0, 'CREATE INDEX idx_conversation_message_session_id ON conversation_message (session_id)', 'DO 0');
+SET @col_exists := (
+    SELECT COUNT(1)
+    FROM information_schema.columns
+    WHERE table_schema = DATABASE()
+      AND table_name = 'conversation_message'
+      AND column_name = 'session_id'
+);
+SET @stmt := IF(@idx_exists = 0 AND @col_exists > 0, 'CREATE INDEX idx_conversation_message_session_id ON conversation_message (session_id)', 'DO 0');
 PREPARE s FROM @stmt;
 EXECUTE s;
 DEALLOCATE PREPARE s;
@@ -115,7 +122,14 @@ SET @idx_exists := (
       AND table_name = 'conversation_trace'
       AND index_name = 'idx_conversation_trace_session_id'
 );
-SET @stmt := IF(@idx_exists = 0, 'CREATE INDEX idx_conversation_trace_session_id ON conversation_trace (session_id)', 'DO 0');
+SET @col_exists := (
+    SELECT COUNT(1)
+    FROM information_schema.columns
+    WHERE table_schema = DATABASE()
+      AND table_name = 'conversation_trace'
+      AND column_name = 'session_id'
+);
+SET @stmt := IF(@idx_exists = 0 AND @col_exists > 0, 'CREATE INDEX idx_conversation_trace_session_id ON conversation_trace (session_id)', 'DO 0');
 PREPARE s FROM @stmt;
 EXECUTE s;
 DEALLOCATE PREPARE s;

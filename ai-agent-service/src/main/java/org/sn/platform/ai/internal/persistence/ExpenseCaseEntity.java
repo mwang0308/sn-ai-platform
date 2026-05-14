@@ -4,12 +4,15 @@ import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
+import java.io.Serializable;
 import java.math.BigDecimal;
 import java.time.Instant;
 
 @Entity
 @Table(name = "expense_case")
-public class ExpenseCaseEntity {
+public class ExpenseCaseEntity implements Serializable {
+
+    private static final long serialVersionUID = 1L;
 
     @Id
     @Column(name = "case_id", length = 64, nullable = false)
@@ -27,17 +30,53 @@ public class ExpenseCaseEntity {
     @Column(name = "claimed_amount", precision = 12, scale = 2)
     private BigDecimal claimedAmount;
 
+    @Column(name = "expense_type", length = 64)
+    private String expenseType;
+
+    @Column(name = "expense_type_name", length = 128)
+    private String expenseTypeName;
+
+    @Column(name = "company_code", length = 64)
+    private String companyCode;
+
+    @Column(name = "company_name", length = 128)
+    private String companyName;
+
     @Column(name = "cost_center", length = 128)
     private String costCenter;
 
+    @Column(name = "cost_center_name", length = 128)
+    private String costCenterName;
+
+    @Column(name = "profit_center", length = 128)
+    private String profitCenter;
+
+    @Column(name = "profit_center_name", length = 128)
+    private String profitCenterName;
+
     @Column(name = "image_info", length = 4000)
     private String imageInfo;
+
+    @Column(name = "selected_image_id", length = 128)
+    private String selectedImageId;
+
+    @Column(name = "application_id", length = 128)
+    private String applicationId;
 
     @Column(name = "expense_content", length = 2000)
     private String expenseContent;
 
     @Column(name = "invoice_provided")
     private Boolean invoiceProvided;
+
+    @Column(name = "amount_confirmed")
+    private Boolean amountConfirmed;
+
+    @Column(name = "current_step", length = 64)
+    private String currentStep;
+
+    @Column(name = "workflow_payload_json", columnDefinition = "TEXT")
+    private String workflowPayloadJson;
 
     @Column(name = "last_user_content", length = 2000)
     private String lastUserContent;
@@ -104,6 +143,38 @@ public class ExpenseCaseEntity {
         this.claimedAmount = claimedAmount;
     }
 
+    public String getExpenseType() {
+        return expenseType;
+    }
+
+    public void setExpenseType(String expenseType) {
+        this.expenseType = expenseType;
+    }
+
+    public String getExpenseTypeName() {
+        return expenseTypeName;
+    }
+
+    public void setExpenseTypeName(String expenseTypeName) {
+        this.expenseTypeName = expenseTypeName;
+    }
+
+    public String getCompanyCode() {
+        return companyCode;
+    }
+
+    public void setCompanyCode(String companyCode) {
+        this.companyCode = companyCode;
+    }
+
+    public String getCompanyName() {
+        return companyName;
+    }
+
+    public void setCompanyName(String companyName) {
+        this.companyName = companyName;
+    }
+
     public Boolean getInvoiceProvided() {
         return invoiceProvided;
     }
@@ -120,12 +191,52 @@ public class ExpenseCaseEntity {
         this.costCenter = costCenter;
     }
 
+    public String getCostCenterName() {
+        return costCenterName;
+    }
+
+    public void setCostCenterName(String costCenterName) {
+        this.costCenterName = costCenterName;
+    }
+
+    public String getProfitCenter() {
+        return profitCenter;
+    }
+
+    public void setProfitCenter(String profitCenter) {
+        this.profitCenter = profitCenter;
+    }
+
+    public String getProfitCenterName() {
+        return profitCenterName;
+    }
+
+    public void setProfitCenterName(String profitCenterName) {
+        this.profitCenterName = profitCenterName;
+    }
+
     public String getImageInfo() {
         return imageInfo;
     }
 
     public void setImageInfo(String imageInfo) {
         this.imageInfo = imageInfo;
+    }
+
+    public String getSelectedImageId() {
+        return selectedImageId;
+    }
+
+    public void setSelectedImageId(String selectedImageId) {
+        this.selectedImageId = selectedImageId;
+    }
+
+    public String getApplicationId() {
+        return applicationId;
+    }
+
+    public void setApplicationId(String applicationId) {
+        this.applicationId = applicationId;
     }
 
     public String getExpenseContent() {
@@ -142,5 +253,29 @@ public class ExpenseCaseEntity {
 
     public void setLastUserContent(String lastUserContent) {
         this.lastUserContent = lastUserContent;
+    }
+
+    public Boolean getAmountConfirmed() {
+        return amountConfirmed;
+    }
+
+    public void setAmountConfirmed(Boolean amountConfirmed) {
+        this.amountConfirmed = amountConfirmed;
+    }
+
+    public String getCurrentStep() {
+        return currentStep;
+    }
+
+    public void setCurrentStep(String currentStep) {
+        this.currentStep = currentStep;
+    }
+
+    public String getWorkflowPayloadJson() {
+        return workflowPayloadJson;
+    }
+
+    public void setWorkflowPayloadJson(String workflowPayloadJson) {
+        this.workflowPayloadJson = workflowPayloadJson;
     }
 }

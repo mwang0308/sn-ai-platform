@@ -30,7 +30,7 @@ spring:
   sql:
     init:
       mode: always
-      schema-locations: classpath:db/migration/V1__init.sql,classpath:db/migration/V2__audit_columns.sql,classpath:db/migration/V3__kb_chunk_front_index_columns.sql,classpath:db/migration/V4__kb_document_file_minio_columns.sql,classpath:db/migration/V5__kb_document_file_drop_content.sql
+      schema-locations: classpath:db/migration/V1__init.sql,classpath:db/migration/V2__audit_columns.sql,classpath:db/migration/V3__kb_chunk_front_index_columns.sql,classpath:db/migration/V3__kb_strategy_modes.sql,classpath:db/migration/V4__kb_document_file_minio_columns.sql,classpath:db/migration/V5__kb_document_file_drop_content.sql,classpath:db/migration/V6__kb_chunk_rule_document_snapshot.sql,classpath:db/migration/V7__rename_session_id_to_conversation_id.sql
 
 server:
   port: 7771

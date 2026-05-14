@@ -224,7 +224,21 @@ public class UserChatGraphService {
         steps.add(ReAct.action("ROUTER", "调用 RouterAgentService.route(input, context)", details(
                 "runId", context.getRunId()
         )));
-        RouteResult route = routerAgentService.route(request == null ? null : request.input(), context.getIntentContext());
+        RouteResult route;
+        ChatInput input = request == null ? null : request.input();
+        if (input != null
+                && "form".equalsIgnoreCase(input.inputType())
+                && context.getIntentContext().hasActiveExpense()) {
+            route = new RouteResult(
+                    IntentType.EXPENSE_REIMBURSEMENT,
+                    0.98,
+                    "Form slot submission for active expense case; continue current expense workflow.",
+                    List.of(),
+                    NextAction.START_EXPENSE_FLOW
+            );
+        } else {
+            route = routerAgentService.route(input, context.getIntentContext());
+        }
         log.info("[UserChatGraph] 路由完成 runId={} intent={} nextAction={} confidence={} reason={} requiredSlots={}",
                 context.getRunId(), route.intent(), route.nextAction(), route.confidence(), route.reason(), route.requiredSlots());
         steps.add(ReAct.observation("ROUTER", "意图识别完成：" + route.intent().name(), details(
@@ -286,6 +300,7 @@ public class UserChatGraphService {
                 input == null ? null : input.traceId()
         ));
         steps.add(ReAct.observation("RAG", "RAG 完成：返回答案与溯源", details(
+
                 "confidence", rag.confidence(),
                 "needHuman", rag.needHuman(),
                 "sourcesCount", rag.sources() == null ? 0 : rag.sources().size()
@@ -441,8 +456,8 @@ public class UserChatGraphService {
         );
         try {
             agentRunStore.save(request, response);
-        } catch (Exception ignored) {
-            log.warn("[UserChatGraph] 保存 run 记录失败 runId={} error={}", runId, ignored.getMessage());
+        } catch (Exception ex) {
+            log.warn("[UserChatGraph] 保存 run 记录失败 runId={} error={}", runId, ex.getMessage(), ex);
         }
         context.setSteps(frozenSteps);
         context.setResponse(response);

@@ -5,6 +5,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.sn.platform.ai.internal.config.RouterLlmProperties;
 import org.sn.platform.ai.internal.dto.ChatInput;
 import org.sn.platform.ai.internal.dto.IntentType;
@@ -29,6 +31,8 @@ import org.springframework.web.client.RestClient;
 @Order(0)
 @ConditionalOnProperty(prefix = "sn.agent.router.llm", name = "enabled", havingValue = "true")
 public class LlmIntentClassifier implements SemanticIntentClassifier {
+
+    private static final Logger log = LoggerFactory.getLogger(LlmIntentClassifier.class);
 
     private final RouterLlmProperties props;
     private final RestClient restClient;
@@ -94,7 +98,9 @@ public class LlmIntentClassifier implements SemanticIntentClassifier {
             }
 
             return Optional.of(toRouteResult(intent, confidence, "LLM structured classification: " + safeReason(out.reason()), text));
-        } catch (Exception ignored) {
+        } catch (Exception ex) {
+            log.warn("[LlmIntentClassifier] LLM 意图分类失败 conversationId={} userId={} error={}",
+                    input.conversationId(), input.userId(), ex.getMessage(), ex);
             return Optional.empty();
         }
     }
@@ -143,7 +149,8 @@ public class LlmIntentClassifier implements SemanticIntentClassifier {
         }
         try {
             return IntentType.valueOf(intent.trim().toUpperCase(Locale.ROOT));
-        } catch (Exception ignored) {
+        } catch (Exception ex) {
+            log.debug("[LlmIntentClassifier] intent 枚举解析失败 intent={}", intent, ex);
             return null;
         }
     }

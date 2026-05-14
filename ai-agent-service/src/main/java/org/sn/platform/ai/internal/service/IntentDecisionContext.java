@@ -1,5 +1,6 @@
 package org.sn.platform.ai.internal.service;
 
+import java.io.Serializable;
 import java.util.List;
 import java.util.Map;
 import org.sn.platform.ai.internal.persistence.ExpenseCaseEntity;
@@ -12,7 +13,9 @@ public record IntentDecisionContext(
         String longTermMemory,
         ExpenseCaseEntity activeExpense,
         Map<String, Object> expenseSignals
-) {
+) implements Serializable {
+
+    private static final long serialVersionUID = 1L;
     public static IntentDecisionContext empty() {
         return new IntentDecisionContext(List.of(), "", null, Map.of());
     }
@@ -21,6 +24,7 @@ public record IntentDecisionContext(
         return activeExpense != null;
     }
 
-    public record ConversationTurn(String role, String content) {
+    public record ConversationTurn(String role, String content) implements Serializable {
+        private static final long serialVersionUID = 1L;
     }
 }

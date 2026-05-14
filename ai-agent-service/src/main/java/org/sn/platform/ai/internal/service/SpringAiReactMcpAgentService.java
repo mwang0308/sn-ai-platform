@@ -332,12 +332,13 @@ public class SpringAiReactMcpAgentService {
             if (!StringUtils.hasText(text)) {
                 return Map.of();
             }
-            try {
-                return objectMapper.readValue(text, MAP_TYPE);
-            } catch (Exception ignored) {
-                return Map.of("raw", text);
-            }
+        try {
+            return objectMapper.readValue(text, MAP_TYPE);
+        } catch (Exception ex) {
+            log.warn("[AutoReAct智能体] 工具返回 JSON 解析失败，按 raw 返回 text={}", trim(text, 500), ex);
+            return Map.of("raw", text);
         }
+    }
 
         private static String displayName(String qualifiedName) {
             String shortName = shortToolName(qualifiedName);

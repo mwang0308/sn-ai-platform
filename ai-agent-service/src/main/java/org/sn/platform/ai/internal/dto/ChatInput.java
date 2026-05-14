@@ -1,5 +1,6 @@
 package org.sn.platform.ai.internal.dto;
 import jakarta.validation.constraints.NotBlank;
+import java.io.Serializable;
 import java.util.Map;
 
 /**
@@ -24,5 +25,6 @@ public record ChatInput(
         Map<String, Object> slotValues,
         /** 是否强制转人工：前端按钮/显式指令触发时可置为 true。 */
         boolean forceHuman
-) {
+) implements Serializable {
+    private static final long serialVersionUID = 1L;
 }

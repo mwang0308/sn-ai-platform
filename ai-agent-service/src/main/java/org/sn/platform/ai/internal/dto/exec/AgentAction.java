@@ -1,5 +1,6 @@
 package org.sn.platform.ai.internal.dto.exec;
 
+import java.io.Serializable;
 import java.util.Map;
 
 /**
@@ -12,6 +13,6 @@ public record AgentAction(
         AgentActionType type,
         /** 动作参数（可选）。 */
         Map<String, Object> payload
-) {
+) implements Serializable {
+    private static final long serialVersionUID = 1L;
 }
-

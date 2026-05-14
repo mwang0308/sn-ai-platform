@@ -151,7 +151,8 @@ public class RagIntentDecisionService {
         }
         try {
             return QueryMode.valueOf(mode.trim().toUpperCase(Locale.ROOT));
-        } catch (Exception ignored) {
+        } catch (Exception ex) {
+            log.debug("[RagIntentDecisionService] QueryMode 解析失败 mode={}", mode, ex);
             return null;
         }
     }

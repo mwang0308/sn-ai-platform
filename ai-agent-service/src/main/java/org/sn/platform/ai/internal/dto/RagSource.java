@@ -1,5 +1,7 @@
 package org.sn.platform.ai.internal.dto;
 
+import java.io.Serializable;
+
 /**
  * RAG 溯源条目（sources）。
  * <p>
@@ -16,5 +18,6 @@ public record RagSource(
         String documentId,
         /** 页码（如 PDF）。 */
         Integer pageNo
-) {
+) implements Serializable {
+    private static final long serialVersionUID = 1L;
 }

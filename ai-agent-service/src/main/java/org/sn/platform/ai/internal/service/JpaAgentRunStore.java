@@ -4,6 +4,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.sn.platform.ai.internal.dto.exec.AgentExecuteRequest;
 import org.sn.platform.ai.internal.dto.exec.AgentExecuteResponse;
 import org.sn.platform.ai.internal.dto.exec.AgentStepLogDto;
@@ -18,6 +20,8 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 @Primary
 public class JpaAgentRunStore implements AgentRunStore {
+
+    private static final Logger log = LoggerFactory.getLogger(JpaAgentRunStore.class);
 
     private final AgentRunRepository runRepo;
     private final AgentStepLogRepository stepRepo;
@@ -110,7 +114,8 @@ public class JpaAgentRunStore implements AgentRunStore {
         }
         try {
             return objectMapper.writeValueAsString(o);
-        } catch (Exception ignored) {
+        } catch (Exception ex) {
+            log.warn("[JpaAgentRunStore] JSON 序列化失败 valueType={}", o.getClass().getName(), ex);
             return null;
         }
     }
@@ -121,7 +126,9 @@ public class JpaAgentRunStore implements AgentRunStore {
         }
         try {
             return objectMapper.readValue(json, type);
-        } catch (Exception ignored) {
+        } catch (Exception ex) {
+            log.warn("[JpaAgentRunStore] JSON 反序列化失败 type={} json={}",
+                    type == null ? null : type.getName(), trim(json, 500), ex);
             return null;
         }
     }
@@ -130,5 +137,16 @@ public class JpaAgentRunStore implements AgentRunStore {
         if (s == null) return "";
         if (s.length() <= max) return s;
         return s.substring(0, max);
+    }
+
+    private static String trim(String text, int maxLen) {
+        if (text == null) {
+            return null;
+        }
+        String value = text.trim();
+        if (value.length() <= maxLen) {
+            return value;
+        }
+        return value.substring(0, maxLen) + "...";
     }
 }

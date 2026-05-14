@@ -294,7 +294,14 @@ SET @idx_exists := (
       AND table_name = 'human_ticket'
       AND index_name = 'idx_human_ticket_session_id'
 );
-SET @stmt := IF(@idx_exists = 0, 'CREATE INDEX idx_human_ticket_session_id ON human_ticket (session_id)', 'DO 0');
+SET @col_exists := (
+    SELECT COUNT(1)
+    FROM information_schema.columns
+    WHERE table_schema = DATABASE()
+      AND table_name = 'human_ticket'
+      AND column_name = 'session_id'
+);
+SET @stmt := IF(@idx_exists = 0 AND @col_exists > 0, 'CREATE INDEX idx_human_ticket_session_id ON human_ticket (session_id)', 'DO 0');
 PREPARE s FROM @stmt;
 EXECUTE s;
 DEALLOCATE PREPARE s;

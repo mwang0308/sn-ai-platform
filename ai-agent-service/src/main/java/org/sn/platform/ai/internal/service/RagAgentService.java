@@ -761,8 +761,8 @@ public class RagAgentService {
                     }
                 }
             }
-        } catch (Exception ignored) {
-            // fall back to empty
+        } catch (Exception ex) {
+            log.warn("[RagAgentService] 二次检索查询改写结果解析失败，降级为空查询 raw={}", safeTrim(raw, 300), ex);
         }
         return queries.stream().limit(secondPassMaxQueries).toList();
     }
@@ -1649,7 +1649,8 @@ public class RagAgentService {
         }
         try {
             return Integer.parseInt(String.valueOf(value));
-        } catch (Exception ignored) {
+        } catch (Exception ex) {
+            log.debug("[RagAgentService] 整数解析失败 value={}", value, ex);
             return null;
         }
     }

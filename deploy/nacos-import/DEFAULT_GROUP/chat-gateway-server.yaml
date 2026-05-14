@@ -1,6 +1,19 @@
 spring:
   application:
     name: chat-gateway-server
+  cloud:
+    openfeign:
+      client:
+        config:
+          default:
+            connectTimeout: ${SN_FEIGN_CONNECT_TIMEOUT_MS:5000}
+            readTimeout: ${SN_FEIGN_READ_TIMEOUT_MS:30000}
+          aiAgentFeignClient:
+            connectTimeout: ${SN_AI_AGENT_FEIGN_CONNECT_TIMEOUT_MS:5000}
+            readTimeout: ${SN_AI_AGENT_FEIGN_READ_TIMEOUT_MS:180000}
+          ai-agent-service:
+            connectTimeout: ${SN_AI_AGENT_FEIGN_CONNECT_TIMEOUT_MS:5000}
+            readTimeout: ${SN_AI_AGENT_FEIGN_READ_TIMEOUT_MS:180000}
   datasource:
     url: ${SN_CHAT_DB_URL:jdbc:mysql://127.0.0.1:3306/sn_platform_chat?createDatabaseIfNotExist=true&useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true&useSSL=false}
     username: ${SN_CHAT_DB_USER:root}
@@ -31,4 +44,3 @@ management:
     web:
       exposure:
         include: health,info
-

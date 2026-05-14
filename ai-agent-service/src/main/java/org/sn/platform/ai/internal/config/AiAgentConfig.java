@@ -7,7 +7,6 @@ import org.springframework.context.annotation.Configuration;
 @EnableConfigurationProperties({
         RouterSemanticProperties.class,
         ReactAgentProperties.class,
-        ExpenseGraphProperties.class,
         OllamaTimeoutProperties.class
 })
 public class AiAgentConfig {

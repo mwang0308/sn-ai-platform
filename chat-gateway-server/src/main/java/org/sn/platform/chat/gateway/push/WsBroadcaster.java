@@ -1,6 +1,8 @@
 package org.sn.platform.chat.gateway.push;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.sn.platform.chat.gateway.ws.ChatSessionRegistry;
 import org.sn.platform.chat.gateway.ws.WsOutboundMessage;
 import org.springframework.stereotype.Component;
@@ -14,6 +16,8 @@ import org.springframework.web.socket.WebSocketSession;
  */
 @Component
 public class WsBroadcaster {
+
+    private static final Logger log = LoggerFactory.getLogger(WsBroadcaster.class);
 
     private final ObjectMapper objectMapper;
     private final ChatSessionRegistry registry;
@@ -41,9 +45,13 @@ public class WsBroadcaster {
                 return;
             }
             session.sendMessage(new TextMessage(objectMapper.writeValueAsString(msg)));
-        } catch (Exception ignored) {
-            // ignore
+        } catch (Exception ex) {
+            log.warn("[WsBroadcaster] WS 广播发送失败 webSocketSessionId={} messageType={} conversationId={} error={}",
+                    session == null ? null : session.getId(),
+                    msg == null ? null : msg.type(),
+                    msg == null ? null : msg.conversationId(),
+                    ex.getMessage(),
+                    ex);
         }
     }
 }
-

@@ -1,5 +1,6 @@
 package org.sn.platform.ai.internal.dto.exec;
 
+import java.io.Serializable;
 import java.util.List;
 import java.util.Map;
 import org.sn.platform.ai.internal.dto.IntentType;
@@ -36,5 +37,6 @@ public record AgentExecuteResponse(
         Map<String, Object> interaction,
         /** 执行步骤日志：用于联调与可解释展示。 */
         List<AgentStepLogDto> steps
-) {
+) implements Serializable {
+    private static final long serialVersionUID = 1L;
 }

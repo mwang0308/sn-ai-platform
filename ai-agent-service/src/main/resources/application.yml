@@ -39,7 +39,7 @@ spring:
   sql:
     init:
       mode: always
-      schema-locations: classpath:db/migration/V1__init.sql,classpath:db/migration/V2__audit_columns.sql,classpath:db/migration/V3__expense_case_slots.sql,classpath:db/migration/V4__expense_case_interrupt_resume.sql,classpath:db/migration/V5__conversation_history.sql
+      schema-locations: classpath:db/migration/V1__init.sql,classpath:db/migration/V2__audit_columns.sql,classpath:db/migration/V3__expense_case_slots.sql,classpath:db/migration/V4__expense_case_interrupt_resume.sql,classpath:db/migration/V5__conversation_history.sql,classpath:db/migration/V6__rename_session_id_to_conversation_id.sql,classpath:db/migration/V7__expense_workflow_context.sql,classpath:db/migration/V8__langgraph_checkpoint_mysql.sql
   ai:
     retry:
       max-attempts: 1
@@ -134,9 +134,6 @@ sn:
   agent:
     loop:
       max-steps: ${SN_AGENT_LOOP_MAX_STEPS:8}
-    expense:
-      graph:
-        checkpoint-dir: ${SN_EXPENSE_GRAPH_CHECKPOINT_DIR:./data/langgraph-checkpoints/expense}
     react:
       max-steps: ${SN_REACT_AGENT_MAX_STEPS:6}
       llm-timeout-seconds: ${SN_REACT_AGENT_LLM_TIMEOUT_SECONDS:20}

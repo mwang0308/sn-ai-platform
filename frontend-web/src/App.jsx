@@ -2768,13 +2768,52 @@ function ChatView() {
   const [wsRole, setWsRole] = useState("USER"); // USER=用户侧，ADVISOR=顾问侧
   const [advisorName, setAdvisorName] = useState("李顾问");
   const [ws, setWs] = useState(null);
+  const [pendingInteraction, setPendingInteraction] = useState({});
+  const [manualAmount, setManualAmount] = useState("128.00");
+  const [uploadInfo, setUploadInfo] = useState("通讯费电子发票-中国移动-2026年05月-128.00元");
+
+  const normalizePayload = (payload) => (
+    payload && typeof payload === "object" && !Array.isArray(payload) ? payload : {}
+  );
+
+  const appendServerMessage = (msg) => {
+    const payload = normalizePayload(msg.payload);
+    const hasPayload = Object.keys(payload).length > 0;
+    if (hasPayload) {
+      setPendingInteraction(payload);
+    }
+    if (msg.type === "FORM_REQUEST") {
+      setMessages((items) => {
+        const next = [...items];
+        for (let i = next.length - 1; i >= 0; i -= 1) {
+          if (next[i]?.title === "AI" || next[i]?.role === "assistant") {
+            next[i] = { ...next[i], payload };
+            return next;
+          }
+        }
+        return [...next, {
+          role: msg.role || "SYSTEM",
+          title: msg.title || "表单",
+          body: msg.content,
+          payload
+        }];
+      });
+      return;
+    }
+    setMessages((v) => [...v, {
+      role: msg.role || "SYSTEM",
+      title: msg.title || "消息",
+      body: msg.content,
+      payload: hasPayload ? payload : undefined
+    }]);
+  };
 
   useEffect(() => {
     // 前端优先走 WebSocket：体验更像“实时聊天”，也能演示“转人工桥接”的实时对话。
     // wsRole=USER：用户消息可能走 Agent，也可能走桥接（转人工后）
     // wsRole=ADVISOR：顾问消息只走桥接转发，不走 Agent
     const qp = new URLSearchParams({
-      sessionId,
+      conversationId: sessionId,
       role: wsRole,
       userId: "u-001",
       advisorName: wsRole === "ADVISOR" ? advisorName : ""
@@ -2790,7 +2829,9 @@ function ChatView() {
           if (msg.intent) setLastIntent(msg.intent);
           if (Array.isArray(msg.sources)) setLastSources(msg.sources);
           // 后端会推回两类消息：用户 echo + AI/顾问回复；前端只需要按顺序追加显示即可。
-          setMessages((v) => [...v, { role: msg.role || "SYSTEM", title: msg.title || "消息", body: msg.content }]);
+          appendServerMessage(msg);
+        } else if (msg.type === "FORM_REQUEST") {
+          appendServerMessage(msg);
         } else if (msg.type === "SYSTEM") {
           setStatus(msg.content || "system");
         } else if (msg.type === "ERROR") {
@@ -2817,6 +2858,7 @@ function ChatView() {
     setLastSources([]);
     setStatus("已切换到新会话");
     setForceHuman(false);
+    setPendingInteraction({});
   };
 
   const sendMessage = async () => {
@@ -2830,11 +2872,10 @@ function ChatView() {
         // WS 发送给后端：后端会路由到 Agent 或桥接给顾问，并把结果推回来。
         ws.send(JSON.stringify({
           type: "CHAT",
-          sessionId,
+          conversationId: sessionId,
           role: wsRole,
           userId: "u-001",
           advisorName: wsRole === "ADVISOR" ? advisorName : undefined,
-          knowledgeBaseId: "kb-001",
           traceId: `t-${Date.now()}`,
           content: text,
           forceHuman: wsRole === "USER" ? forceHuman : false
@@ -2853,9 +2894,8 @@ function ChatView() {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            sessionId: sessionId || null,
+            conversationId: sessionId || null,
             userId: "u-001",
-            knowledgeBaseId: "kb-001",
             traceId: `t-${Date.now()}`,
             inputType: "text",
             content: text,
@@ -2867,13 +2907,223 @@ function ChatView() {
         const data = await res.json();
         setLastIntent(data.intent || "");
         setLastSources(Array.isArray(data.sources) ? data.sources : []);
-        setMessages((v) => [...v, { role: "assistant", title: "AI", body: data.message || "（空响应）" }]);
+        setPendingInteraction(normalizePayload(data.interaction));
+        setMessages((v) => [...v, {
+          role: "assistant",
+          title: "AI",
+          body: data.message || "（空响应）",
+          payload: normalizePayload(data.interaction)
+        }]);
       }
     } catch (e) {
       setStatus(`发送失败: ${e?.message || "unknown error"}`);
       setMessages((v) => [...v, { role: "assistant", title: "系统", body: "后端调用失败，请检查 chat-gateway-server 是否启动（7772）。" }]);
     }
   };
+
+  const submitSlotValues = async (slotValues, label) => {
+    if (!slotValues || !Object.keys(slotValues).length) {
+      return;
+    }
+    setStatus("");
+    setPendingInteraction({});
+    setMessages((v) => [...v, {
+      role: "USER",
+      title: "用户",
+      body: label || "已提交选择"
+    }]);
+    try {
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({
+          type: "SLOT_SUBMIT",
+          conversationId: sessionId,
+          role: wsRole,
+          userId: "u-001",
+          traceId: `t-${Date.now()}`,
+          slotValues,
+          forceHuman: false
+        }));
+        return;
+      }
+      if (wsRole === "ADVISOR") {
+        throw new Error("顾问模式需要 WebSocket 连接");
+      }
+      const res = await fetch(`${CHAT_API}/send`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          conversationId: sessionId || null,
+          userId: "u-001",
+          traceId: `t-${Date.now()}`,
+          inputType: "form",
+          content: "",
+          slotValues,
+          forceHuman: false
+        })
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      setLastIntent(data.intent || "");
+      setLastSources(Array.isArray(data.sources) ? data.sources : []);
+      setPendingInteraction(normalizePayload(data.interaction));
+      setMessages((v) => [...v, {
+        role: "assistant",
+        title: "AI",
+        body: data.message || "（空响应）",
+        payload: normalizePayload(data.interaction)
+      }]);
+    } catch (e) {
+      setStatus(`提交失败: ${e?.message || "unknown error"}`);
+      setMessages((v) => [...v, { role: "assistant", title: "系统", body: "补参提交失败，请检查 chat-gateway-server 是否启动（7772）。" }]);
+    }
+  };
+
+  const renderInteraction = (message) => {
+    const payload = normalizePayload(message?.payload);
+    return renderInteractionPayload(payload);
+  };
+
+  const buildSingleSelectSlots = (payload, value, label) => {
+    const field = payload.field;
+    const slots = { [field]: value };
+    if (field === "companyCode") {
+      slots.companyName = label;
+    } else if (field === "costCenter") {
+      slots.costCenterName = label;
+    } else if (field === "profitCenter") {
+      slots.profitCenterName = label;
+    }
+    return slots;
+  };
+
+  const renderInteractionPayload = (payload) => {
+    const options = Array.isArray(payload.options) ? payload.options : [];
+    const title = payload.title || "请选择";
+    if (payload.mode === "expense_type_cards" && Array.isArray(payload.cards)) {
+      return (
+        <div className="expense-type-grid">
+          {payload.cards.map((card) => {
+            const code = String(card.code || "");
+            const title = String(card.title || code || "报账类型");
+            return (
+              <button
+                key={code || title}
+                type="button"
+                className={`expense-type-card${card.highlight ? " highlighted" : ""}`}
+                onClick={() => submitSlotValues(
+                  { expenseType: code, expenseTypeName: title },
+                  `选择报账类型：${title}`
+                )}
+              >
+                <strong>{title}</strong>
+                <span>{card.description || "进入对应报账流程"}</span>
+                <small>
+                  {card.requiresApplication ? "事前申请" : card.requiresImage ? "需要票据影像" : "无需影像"}
+                  {card.requiresInvoiceAmount ? " · 自动识别金额" : ""}
+                </small>
+              </button>
+            );
+          })}
+        </div>
+      );
+    }
+    if (payload.mode === "single_select") {
+      return (
+        <div className="expense-option-list">
+          {options.length ? options.map((option) => {
+            const raw = option.raw && typeof option.raw === "object" ? option.raw : {};
+            const value = String(option.value || "");
+            const label = String(option.label || value || "选项");
+            return (
+              <button
+                key={value || label}
+                type="button"
+                className="expense-option-card"
+                onClick={() => submitSlotValues(buildSingleSelectSlots(payload, value, label), `${title}：${label}`)}
+              >
+                <strong>{label}</strong>
+                <span>{value}</span>
+                {(raw.owner || raw.companyCode || raw.amount || raw.period) && (
+                  <small>
+                    {[raw.owner, raw.companyCode, raw.period, raw.amount ? `${raw.amount} 元` : ""].filter(Boolean).join(" · ")}
+                  </small>
+                )}
+              </button>
+            );
+          }) : (
+            <div className="inline-alert warning">暂无可选数据，请确认 MCP 服务已启动并返回 mock 数据。</div>
+          )}
+        </div>
+      );
+    }
+    if (payload.mode === "image_select_or_upload") {
+      return (
+        <div className="expense-upload-panel">
+          <div className="expense-option-list">
+            {options.map((option) => {
+              const raw = option.raw && typeof option.raw === "object" ? option.raw : {};
+              const value = String(option.value || "");
+              const label = String(option.label || value || "影像");
+              return (
+                <button
+                  key={value || label}
+                  type="button"
+                  className="expense-option-card"
+                  onClick={() => submitSlotValues({ [payload.field]: value }, `选择影像：${label}`)}
+                >
+                  <strong>{label}</strong>
+                  <span>{value}</span>
+                  <small>{[raw.vendor, raw.invoiceNo, raw.amount ? `${raw.amount} 元` : ""].filter(Boolean).join(" · ")}</small>
+                </button>
+              );
+            })}
+          </div>
+          <div className="expense-manual-row">
+            <input value={uploadInfo} onChange={(e) => setUploadInfo(e.target.value)} />
+            <button
+              type="button"
+              onClick={() => submitSlotValues({ [payload.uploadField || "imageInfo"]: uploadInfo }, "提交上传影像信息")}
+            >
+              提交影像
+            </button>
+          </div>
+        </div>
+      );
+    }
+    if (payload.mode === "amount_confirm") {
+      return (
+        <div className="expense-amount-panel">
+          <strong>{payload.currency || "CNY"} {payload.amount}</strong>
+          <div className="button-row">
+            <button type="button" onClick={() => submitSlotValues({ [payload.field]: true }, `确认金额：${payload.amount}`)}>
+              确认金额
+            </button>
+            <button
+              type="button"
+              className="secondary"
+              onClick={() => submitSlotValues({ amount: manualAmount, [payload.field]: true }, `调整并确认金额：${manualAmount}`)}
+            >
+              按输入金额确认
+            </button>
+          </div>
+          <input value={manualAmount} onChange={(e) => setManualAmount(e.target.value)} />
+        </div>
+      );
+    }
+    if (payload.mode === "amount_input") {
+      return (
+        <div className="expense-manual-row">
+          <input value={manualAmount} onChange={(e) => setManualAmount(e.target.value)} />
+          <button type="button" onClick={() => submitSlotValues({ [payload.field || "amount"]: manualAmount }, `输入金额：${manualAmount}`)}>
+            提交金额
+          </button>
+        </div>
+      );
+    }
+    return null;
+  };
+
+  const pendingInteractionPanel = renderInteractionPayload(normalizePayload(pendingInteraction));
 
   const handleInputKeyDown = (e) => {
     if (e.key !== "Enter") {
@@ -2923,7 +3173,17 @@ function ChatView() {
       <div className="right-content">
         <div className="column">
           <h2>消息区</h2>
-          {messages.map((m, i) => <div key={i} className="message">{m.title}: {m.body}</div>)}
+          {messages.map((m, i) => (
+            <div key={i} className="message">
+              <div><strong>{m.title}:</strong> {m.body}</div>
+            </div>
+          ))}
+          {pendingInteractionPanel && (
+            <div className="pending-interaction-panel">
+              <strong>{normalizePayload(pendingInteraction).title || "请选择"}</strong>
+              {pendingInteractionPanel}
+            </div>
+          )}
           <div className="input-area">
             <input value={input} onChange={(e) => setInput(e.target.value)} onKeyDown={handleInputKeyDown} />
             <button onClick={sendMessage}>发送</button>

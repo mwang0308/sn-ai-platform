@@ -39,7 +39,7 @@ public class KnowledgeRuleProfileClient {
             return KnowledgeSearchProfile.fromDocuments(knowledgeBaseId.trim(), docs);
         } catch (Exception ex) {
             log.warn("[KnowledgeRuleProfileClient] 加载知识库规则失败 knowledgeBaseId={} error={}",
-                    knowledgeBaseId, ex.getMessage());
+                    knowledgeBaseId, ex.getMessage(), ex);
             return KnowledgeSearchProfile.defaultProfile(knowledgeBaseId.trim());
         }
     }
@@ -152,7 +152,8 @@ public class KnowledgeRuleProfileClient {
             }
             try {
                 return Integer.parseInt(String.valueOf(value));
-            } catch (Exception ignored) {
+            } catch (Exception ex) {
+                log.debug("[KnowledgeRuleProfileClient] chunkConfig 数值解析失败 value={} defaultValue={}", value, defaultValue, ex);
                 return defaultValue;
             }
         }

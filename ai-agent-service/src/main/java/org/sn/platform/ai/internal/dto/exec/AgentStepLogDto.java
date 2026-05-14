@@ -1,5 +1,6 @@
 package org.sn.platform.ai.internal.dto.exec;
 
+import java.io.Serializable;
 import java.time.Instant;
 import java.util.Map;
 
@@ -17,6 +18,6 @@ public record AgentStepLogDto(
         Instant ts,
         /** 附加数据（可选）。 */
         Map<String, Object> data
-) {
+) implements Serializable {
+    private static final long serialVersionUID = 1L;
 }
-

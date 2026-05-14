@@ -1,5 +1,6 @@
 package org.sn.platform.ai.internal.service;
 
+import java.io.Serializable;
 import java.util.ArrayList;
 import java.util.List;
 import org.sn.platform.ai.internal.agent.AgentOutput;
@@ -16,7 +17,9 @@ import org.sn.platform.ai.internal.persistence.ExpenseCaseEntity;
  * 后面如果要给 Agent 增加更多状态，例如工具调用结果、长期记忆摘要、
  * 审批状态、风险标签，也优先加到这个对象里。
  */
-public class UserChatGraphContext {
+public class UserChatGraphContext implements Serializable {
+
+    private static final long serialVersionUID = 1L;
 
     /**
      * 本轮 Agent 执行 ID。

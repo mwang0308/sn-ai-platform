@@ -61,7 +61,9 @@ public class ConversationLogService {
         }
         try {
             return ChatSessionStatus.valueOf(s.get().getStatus());
-        } catch (Exception ignored) {
+        } catch (Exception ex) {
+            log.warn("[ConversationLogService] 会话状态值非法，降级为 ACTIVE conversationId={} status={}",
+                    conversationId, s.get().getStatus(), ex);
             return ChatSessionStatus.ACTIVE;
         }
     }

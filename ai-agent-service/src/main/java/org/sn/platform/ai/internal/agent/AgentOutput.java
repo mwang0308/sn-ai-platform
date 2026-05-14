@@ -1,5 +1,6 @@
 package org.sn.platform.ai.internal.agent;
 
+import java.io.Serializable;
 import java.util.List;
 import org.sn.platform.ai.internal.dto.RagSource;
 import org.sn.platform.ai.internal.dto.exec.AgentAction;
@@ -24,5 +25,6 @@ public record AgentOutput(
         boolean needHuman,
         /** 追问/建议。 */
         String followUpSuggestion
-) {
+) implements Serializable {
+    private static final long serialVersionUID = 1L;
 }

@@ -1,5 +1,6 @@
 package org.sn.platform.ai.internal.dto;
 
+import java.io.Serializable;
 import java.util.List;
 
 /**
@@ -18,5 +19,6 @@ public record RouteResult(
         List<String> requiredSlots,
         /** 建议的下一步动作：供上层编排执行。 */
         NextAction nextAction
-){
+) implements Serializable {
+    private static final long serialVersionUID = 1L;
 }

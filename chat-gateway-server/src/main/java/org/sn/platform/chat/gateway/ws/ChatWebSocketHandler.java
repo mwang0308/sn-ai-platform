@@ -104,7 +104,8 @@ public class ChatWebSocketHandler extends TextWebSocketHandler {
         try {
             inbound = objectMapper.readValue(message.getPayload(), WsInboundMessage.class);
         } catch (Exception ex) {
-            log.warn("[ChatWebSocketHandler] WS 消息解析失败 webSocketSessionId={} payload={} error={}", session.getId(), trim(message.getPayload(), 300), ex.getMessage());
+            log.warn("[ChatWebSocketHandler] WS 消息解析失败 webSocketSessionId={} payload={} error={}",
+                    session.getId(), trim(message.getPayload(), 300), ex.getMessage(), ex);
             send(session, error("invalid json"));
             return;
         }
@@ -345,8 +346,13 @@ public class ChatWebSocketHandler extends TextWebSocketHandler {
                 return;
             }
             session.sendMessage(new TextMessage(objectMapper.writeValueAsString(msg)));
-        } catch (Exception ignored) {
-            // ignore
+        } catch (Exception ex) {
+            log.warn("[ChatWebSocketHandler] WS 发送消息失败 webSocketSessionId={} messageType={} conversationId={} error={}",
+                    session == null ? null : session.getId(),
+                    msg == null ? null : msg.type(),
+                    msg == null ? null : msg.conversationId(),
+                    ex.getMessage(),
+                    ex);
         }
     }
 
@@ -373,7 +379,8 @@ public class ChatWebSocketHandler extends TextWebSocketHandler {
         }
         try {
             return WsRole.valueOf(role.trim().toUpperCase());
-        } catch (Exception ignored) {
+        } catch (Exception ex) {
+            log.warn("[ChatWebSocketHandler] WS role 解析失败 role={}", role, ex);
             return WsRole.USER;
         }
     }
