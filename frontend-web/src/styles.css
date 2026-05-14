@@ -1278,6 +1278,109 @@ button:disabled {
   border-left: 4px solid #1a478a;
 }
 
+.chat-column-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 10px;
+}
+
+.chat-column-head h2 {
+  margin: 0;
+}
+
+.chat-column-head button {
+  flex: 0 0 auto;
+}
+
+.chat-session-reset {
+  width: 100%;
+  margin-top: 8px;
+}
+
+.chat-history-panel {
+  border: 1px solid #dbe5f5;
+  background: #f8fbff;
+  border-radius: 8px;
+  margin-bottom: 12px;
+  overflow: hidden;
+}
+
+.chat-history-toggle {
+  width: 100%;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: #1a478a;
+  padding: 10px 12px;
+}
+
+.chat-history-toggle span {
+  color: #64748b;
+  font-size: 12px;
+}
+
+.chat-history-list {
+  display: grid;
+  gap: 8px;
+  padding: 0 12px 12px;
+  max-height: 240px;
+  overflow: auto;
+}
+
+.chat-history-item {
+  background: #fff;
+  border: 1px solid #e6edf7;
+  border-radius: 6px;
+  padding: 8px 10px;
+}
+
+.chat-history-item strong {
+  display: block;
+  color: #1a478a;
+  font-size: 13px;
+  margin-bottom: 4px;
+}
+
+.chat-history-item p {
+  margin: 0;
+  color: #475569;
+  font-size: 13px;
+  line-height: 1.5;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.message.streaming {
+  border-left-color: #91cc75;
+  background: #f7fbf2;
+}
+
+.message-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 6px;
+}
+
+.message-head span,
+.message-status {
+  color: #64748b;
+  font-size: 12px;
+}
+
+.message-status {
+  margin-bottom: 6px;
+}
+
 .pending-interaction-panel {
   background: #f8fbff;
   border: 1px solid #c9d7ef;
@@ -1409,6 +1512,7 @@ button:disabled {
 }
 
 .input-area input,
+.input-area textarea,
 .form-group input,
 .form-group select,
 .form-group textarea,
@@ -1419,6 +1523,14 @@ button:disabled {
   padding: 10px;
   border: 1px solid #e9ecef;
   border-radius: 5px;
+}
+
+.chat-composer-input {
+  resize: vertical;
+  min-height: 44px;
+  max-height: 140px;
+  line-height: 1.5;
+  font: inherit;
 }
 
 .toolbar select {

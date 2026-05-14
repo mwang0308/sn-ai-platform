@@ -14,6 +14,7 @@ import org.sn.platform.chat.gateway.internal.agent.ChatInput;
 import org.sn.platform.chat.gateway.internal.agent.IntentType;
 import org.sn.platform.chat.gateway.internal.agent.NextAction;
 import org.sn.platform.chat.gateway.internal.agent.RagSource;
+import org.sn.platform.chat.gateway.internal.agent.RouteResult;
 import org.sn.platform.chat.gateway.internal.system.CreateHumanTicketRequest;
 import org.sn.platform.chat.gateway.internal.system.HotwordRecordRequest;
 import org.sn.platform.chat.gateway.internal.system.SystemServerClient;
@@ -39,12 +40,41 @@ public class ChatOrchestrator {
     }
 
     public ChatSendResponse handle(ChatSendRequest request) {
+        return handleInternal(request, true);
+    }
+
+    public ChatSendResponse handleAfterUserInputPersisted(ChatSendRequest request) {
+        return handleInternal(request, false);
+    }
+
+    public RouteResult routeAfterPersistingUserInput(ChatSendRequest request) {
+        String conversationId = normalizeConversationId(request.conversationId());
+        String normalizedUserText = normalizeContent(request.content(), request.slotValues());
+        persistUserInput(conversationId, request, normalizedUserText);
+        return routeAgent(conversationId, request, normalizedUserText);
+    }
+
+    public void appendAiMessage(String conversationId, String message, String intent, String ticketId, Double confidence) {
+        conversationLogService.appendMessage(
+                conversationId,
+                "AI",
+                "AI",
+                message,
+                intent,
+                ticketId,
+                confidence
+        );
+    }
+
+    private ChatSendResponse handleInternal(ChatSendRequest request, boolean persistUserInput) {
         String conversationId = normalizeConversationId(request.conversationId());
         String normalizedUserText = normalizeContent(request.content(), request.slotValues());
         log.info("[ChatOrchestrator] 开始处理聊天 conversationId={} userId={} knowledgeBaseId={} forceHuman={} inputType={} content={}",
                 conversationId, request.userId(), request.knowledgeBaseId(), request.forceHuman(), request.inputType(), trim(normalizedUserText, 200));
 
-        persistUserInput(conversationId, request, normalizedUserText);
+        if (persistUserInput) {
+            persistUserInput(conversationId, request, normalizedUserText);
+        }
         AgentExecuteResponse exec = executeAgent(conversationId, request, normalizedUserText);
         log.info("[ChatOrchestrator] Agent 编排完成 conversationId={} intent={} nextAction={} confidence={} needHuman={} actionsCount={}",
                 conversationId, exec.intent(), exec.nextAction(), exec.confidence(), exec.needHuman(),
@@ -91,16 +121,7 @@ public class ChatOrchestrator {
     }
 
     private AgentExecuteResponse executeAgent(String conversationId, ChatSendRequest request, String normalizedUserText) {
-        ChatInput input = new ChatInput(
-                request.inputType(),
-                normalizedUserText,
-                conversationId,
-                request.userId(),
-                request.knowledgeBaseId(),
-                request.traceId(),
-                request.slotValues(),
-                request.forceHuman()
-        );
+        ChatInput input = buildChatInput(conversationId, request, normalizedUserText);
         try {
             return aiAgentClient.execute(new AgentExecuteRequest(input));
         } catch (RetryableException ex) {
@@ -118,6 +139,36 @@ public class ChatOrchestrator {
                     "AI_AGENT_UNAVAILABLE"
             );
         }
+    }
+
+    private RouteResult routeAgent(String conversationId, ChatSendRequest request, String normalizedUserText) {
+        ChatInput input = buildChatInput(conversationId, request, normalizedUserText);
+        try {
+            return aiAgentClient.route(input);
+        } catch (Exception ex) {
+            log.warn("[ChatOrchestrator] 调用 ai-agent-service route 失败 conversationId={} userId={} error={}",
+                    conversationId, request.userId(), ex.getMessage(), ex);
+            return new RouteResult(
+                    IntentType.GENERAL_QA,
+                    0.0,
+                    "AI_AGENT_ROUTE_UNAVAILABLE",
+                    List.of(),
+                    NextAction.ANSWER_WITH_RAG
+            );
+        }
+    }
+
+    private ChatInput buildChatInput(String conversationId, ChatSendRequest request, String normalizedUserText) {
+        return new ChatInput(
+                request.inputType(),
+                normalizedUserText,
+                conversationId,
+                request.userId(),
+                request.knowledgeBaseId(),
+                request.traceId(),
+                request.slotValues(),
+                request.forceHuman()
+        );
     }
 
     private AgentExecuteResponse agentUnavailableResponse(String message, String errorCode) {

@@ -1,5 +1,7 @@
 # 高级RAG
 
+> 文档定位：这是高级 RAG 策略调研和设计说明。当前项目已实现部分能力，最终以 `system-server`、`ai-agent-service` 和根目录 `README.md` 为准。
+
 1. 前索引 （查询向量库之前）
 
    1. 摘要索引

@@ -2750,17 +2750,128 @@ function AdminView() {
   );
 }
 
-function ChatView() {
-  const createSessionId = () => {
-    try {
-      return `S-${crypto.randomUUID()}`;
-    } catch {
-      return `S-${Date.now()}`;
+const createChatSessionId = () => {
+  try {
+    return `S-${crypto.randomUUID()}`;
+  } catch {
+    return `S-${Date.now()}`;
+  }
+};
+
+const normalizeChatPayload = (payload) => (
+  payload && typeof payload === "object" && !Array.isArray(payload) ? payload : {}
+);
+
+const isChatWsOpen = (ws) => ws && ws.readyState === WebSocket.OPEN;
+
+const findStreamingAssistantIndex = (messages) => {
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    if (messages[i]?.role === "assistant" && messages[i]?.streaming) {
+      return i;
     }
+  }
+  return -1;
+};
+
+const mergeStreamingChatMessage = (messages, msg, payload) => {
+  const next = [...messages];
+  const streamEvent = payload.streamEvent || "";
+  const index = findStreamingAssistantIndex(next);
+  const current = index >= 0 ? next[index] : {};
+  const baseUpdate = {
+    intent: msg.intent || "GENERAL_QA",
+    answerMode: msg.answerMode || current.answerMode || "",
+    confidence: typeof msg.confidence === "number" ? msg.confidence : current.confidence,
+    sources: Array.isArray(msg.sources) ? msg.sources : (current.sources || []),
+    status: payload.status || current.status || ""
   };
+
+  if (streamEvent === "start" || index < 0) {
+    return [...next, {
+      role: "assistant",
+      title: "AI",
+      body: streamEvent === "delta" ? (msg.content || "") : "",
+      streaming: streamEvent !== "complete" && streamEvent !== "error",
+      ...baseUpdate
+    }];
+  }
+
+  if (streamEvent === "delta") {
+    next[index] = {
+      ...current,
+      ...baseUpdate,
+      body: `${current.body || ""}${msg.content || ""}`,
+      streaming: true
+    };
+    return next;
+  }
+
+  next[index] = {
+    ...current,
+    ...baseUpdate,
+    body: streamEvent === "retrieved" ? current.body : (msg.content || current.body || "（空响应）"),
+    streaming: streamEvent === "retrieved"
+  };
+  return next;
+};
+
+const mergeFormRequest = (messages, msg, payload) => {
+  const next = [...messages];
+  for (let i = next.length - 1; i >= 0; i -= 1) {
+    if (next[i]?.title === "AI" || next[i]?.role === "assistant") {
+      next[i] = { ...next[i], payload };
+      return next;
+    }
+  }
+  return [...next, {
+    role: msg.role || "SYSTEM",
+    title: msg.title || "表单",
+    body: msg.content,
+    payload
+  }];
+};
+
+const toDisplayMessage = (msg, payload) => ({
+  role: msg.role || "SYSTEM",
+  title: msg.title || "消息",
+  body: msg.content,
+  payload: Object.keys(payload).length ? payload : undefined
+});
+
+const mapChatHistoryMessages = (messages) => (
+  Array.isArray(messages)
+    ? messages.map((item) => {
+        const role = String(item.role || "").toUpperCase();
+        return {
+          role: role === "USER" ? "USER" : "assistant",
+          title: role === "USER" ? "用户" : (item.sender || "AI"),
+          body: item.content || "",
+          intent: item.intent || "",
+          createdAt: item.createdAt || ""
+        };
+      })
+    : []
+);
+
+const appendRestChatResponse = ({ data, setLastIntent, setLastSources, setPendingInteraction, setMessages }) => {
+  const interaction = normalizeChatPayload(data.interaction);
+  setLastIntent(data.intent || "");
+  setLastSources(Array.isArray(data.sources) ? data.sources : []);
+  setPendingInteraction(interaction);
+  setMessages((items) => [...items, {
+    role: "assistant",
+    title: "AI",
+    body: data.message || "（空响应）",
+    payload: interaction
+  }]);
+};
+
+function ChatView() {
   const [messages, setMessages] = useState([]);
+  const [historyMessages, setHistoryMessages] = useState([]);
+  const [historyExpanded, setHistoryExpanded] = useState(false);
   const [input, setInput] = useState("报账流程是什么？");
-  const [sessionId, setSessionId] = useState(() => createSessionId());
+  const [sessionId, setSessionId] = useState(() => createChatSessionId());
   const [lastIntent, setLastIntent] = useState("");
   const [lastSources, setLastSources] = useState([]);
   const [forceHuman, setForceHuman] = useState(false);
@@ -2774,40 +2885,24 @@ function ChatView() {
   const [chatDirectories, setChatDirectories] = useState([]);
   const [chatKnowledgeBaseId, setChatKnowledgeBaseId] = useState("");
 
-  const normalizePayload = (payload) => (
-    payload && typeof payload === "object" && !Array.isArray(payload) ? payload : {}
-  );
-
   const appendServerMessage = (msg) => {
-    const payload = normalizePayload(msg.payload);
+    const payload = normalizeChatPayload(msg.payload);
     const hasPayload = Object.keys(payload).length > 0;
+    const streamEvent = payload.streamEvent || "";
+    if (msg.type === "CHAT" && msg.title === "AI" && streamEvent) {
+      if (msg.intent) setLastIntent(msg.intent);
+      if (Array.isArray(msg.sources)) setLastSources(msg.sources);
+      setMessages((items) => mergeStreamingChatMessage(items, msg, payload));
+      return;
+    }
     if (hasPayload) {
       setPendingInteraction(payload);
     }
     if (msg.type === "FORM_REQUEST") {
-      setMessages((items) => {
-        const next = [...items];
-        for (let i = next.length - 1; i >= 0; i -= 1) {
-          if (next[i]?.title === "AI" || next[i]?.role === "assistant") {
-            next[i] = { ...next[i], payload };
-            return next;
-          }
-        }
-        return [...next, {
-          role: msg.role || "SYSTEM",
-          title: msg.title || "表单",
-          body: msg.content,
-          payload
-        }];
-      });
+      setMessages((items) => mergeFormRequest(items, msg, payload));
       return;
     }
-    setMessages((v) => [...v, {
-      role: msg.role || "SYSTEM",
-      title: msg.title || "消息",
-      body: msg.content,
-      payload: hasPayload ? payload : undefined
-    }]);
+    setMessages((items) => [...items, toDisplayMessage(msg, payload)]);
   };
 
   useEffect(() => {
@@ -2830,7 +2925,6 @@ function ChatView() {
         if (msg.type === "CHAT") {
           if (msg.intent) setLastIntent(msg.intent);
           if (Array.isArray(msg.sources)) setLastSources(msg.sources);
-          // 后端会推回两类消息：用户 echo + AI/顾问回复；前端只需要按顺序追加显示即可。
           appendServerMessage(msg);
         } else if (msg.type === "FORM_REQUEST") {
           appendServerMessage(msg);
@@ -2881,8 +2975,10 @@ function ChatView() {
   }, []);
 
   const startNewSession = () => {
-    setSessionId(createSessionId());
+    setSessionId(createChatSessionId());
     setMessages([]);
+    setHistoryMessages([]);
+    setHistoryExpanded(false);
     setLastIntent("");
     setLastSources([]);
     setStatus("已切换到新会话");
@@ -2902,20 +2998,13 @@ function ChatView() {
         throw new Error(`HTTP ${res.status}`);
       }
       const data = await res.json();
-      const restored = Array.isArray(data.messages)
-        ? data.messages.map((item) => ({
-            role: String(item.role || "").toUpperCase() === "USER" ? "USER" : "assistant",
-            title: String(item.role || "").toUpperCase() === "USER" ? "用户" : (item.sender || "AI"),
-            body: item.content || "",
-            intent: item.intent || "",
-            createdAt: item.createdAt || ""
-          }))
-        : [];
-      setMessages(restored);
+      const restored = mapChatHistoryMessages(data.messages);
+      setHistoryMessages(restored);
+      setHistoryExpanded(false);
       const lastIntentMessage = [...restored].reverse().find((item) => item.intent);
       setLastIntent(lastIntentMessage?.intent || "");
       setPendingInteraction({});
-      setStatus(restored.length ? `已恢复 ${restored.length} 条历史消息` : "当前会话暂无历史消息");
+      setStatus(restored.length ? `已加载 ${restored.length} 条历史消息，默认收起。` : "当前会话暂无历史消息");
     } catch (e) {
       setStatus(`恢复历史失败: ${e?.message || "unknown error"}`);
     }
@@ -2928,7 +3017,7 @@ function ChatView() {
     setInput("");
 
     try {
-      if (ws && ws.readyState === WebSocket.OPEN) {
+      if (isChatWsOpen(ws)) {
         // WS 发送给后端：后端会路由到 Agent 或桥接给顾问，并把结果推回来。
         ws.send(JSON.stringify({
           type: "CHAT",
@@ -2967,15 +3056,7 @@ function ChatView() {
 
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
-        setLastIntent(data.intent || "");
-        setLastSources(Array.isArray(data.sources) ? data.sources : []);
-        setPendingInteraction(normalizePayload(data.interaction));
-        setMessages((v) => [...v, {
-          role: "assistant",
-          title: "AI",
-          body: data.message || "（空响应）",
-          payload: normalizePayload(data.interaction)
-        }]);
+        appendRestChatResponse({ data, setLastIntent, setLastSources, setPendingInteraction, setMessages });
       }
     } catch (e) {
       setStatus(`发送失败: ${e?.message || "unknown error"}`);
@@ -2995,7 +3076,7 @@ function ChatView() {
       body: label || "已提交选择"
     }]);
     try {
-      if (ws && ws.readyState === WebSocket.OPEN) {
+      if (isChatWsOpen(ws)) {
         ws.send(JSON.stringify({
           type: "SLOT_SUBMIT",
           conversationId: sessionId,
@@ -3027,15 +3108,7 @@ function ChatView() {
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
-      setLastIntent(data.intent || "");
-      setLastSources(Array.isArray(data.sources) ? data.sources : []);
-      setPendingInteraction(normalizePayload(data.interaction));
-      setMessages((v) => [...v, {
-        role: "assistant",
-        title: "AI",
-        body: data.message || "（空响应）",
-        payload: normalizePayload(data.interaction)
-      }]);
+      appendRestChatResponse({ data, setLastIntent, setLastSources, setPendingInteraction, setMessages });
     } catch (e) {
       setStatus(`提交失败: ${e?.message || "unknown error"}`);
       setMessages((v) => [...v, { role: "assistant", title: "系统", body: "补参提交失败，请检查 chat-gateway-server 是否启动（7772）。" }]);
@@ -3043,7 +3116,7 @@ function ChatView() {
   };
 
   const renderInteraction = (message) => {
-    const payload = normalizePayload(message?.payload);
+    const payload = normalizeChatPayload(message?.payload);
     return renderInteractionPayload(payload);
   };
 
@@ -3187,7 +3260,18 @@ function ChatView() {
     return null;
   };
 
-  const pendingInteractionPanel = renderInteractionPayload(normalizePayload(pendingInteraction));
+  const pendingInteractionPanel = renderInteractionPayload(normalizeChatPayload(pendingInteraction));
+
+  const renderChatMessageBody = (message) => {
+    if (message?.title === "AI" || message?.role === "assistant") {
+      return (
+        <div className={`kb-qa-message-body kb-qa-rich-text${message.streaming ? " streaming" : ""}`}>
+          {renderKbQaMessageBody(message.body, message.streaming)}
+        </div>
+      );
+    }
+    return <span>{message?.body || ""}</span>;
+  };
 
   const handleInputKeyDown = (e) => {
     if (e.key !== "Enter") {
@@ -3226,10 +3310,7 @@ function ChatView() {
         <div className="form-group">
           <label>会话ID（同一会话用于桥接）</label>
           <input value={sessionId} onChange={(e) => setSessionId(e.target.value)} />
-          <div className="button-row" style={{ marginTop: 8 }}>
-            <button className="secondary" onClick={startNewSession}>新会话</button>
-            <button className="secondary" onClick={loadChatHistory}>恢复记录</button>
-          </div>
+          <button className="secondary chat-session-reset" onClick={startNewSession}>新会话</button>
         </div>
         <div className="form-group">
           <label>连接身份</label>
@@ -3254,20 +3335,57 @@ function ChatView() {
       </aside>
       <div className="right-content">
         <div className="column">
-          <h2>消息区</h2>
+          <div className="chat-column-head">
+            <h2>消息区</h2>
+            <button className="secondary" onClick={loadChatHistory}>恢复记录</button>
+          </div>
+          {historyMessages.length ? (
+            <section className="chat-history-panel">
+              <button
+                type="button"
+                className="chat-history-toggle"
+                onClick={() => setHistoryExpanded((value) => !value)}
+              >
+                <strong>{`历史记录 ${historyMessages.length} 条`}</strong>
+                <span>{historyExpanded ? "收起" : "展开查看"}</span>
+              </button>
+              {historyExpanded ? (
+                <div className="chat-history-list">
+                  {historyMessages.map((item, idx) => (
+                    <article key={`${item.createdAt || "history"}-${idx}`} className="chat-history-item">
+                      <strong>{item.title || (item.role === "USER" ? "用户" : "AI")}</strong>
+                      <p>{item.body || "（空消息）"}</p>
+                    </article>
+                  ))}
+                </div>
+              ) : null}
+            </section>
+          ) : null}
           {messages.map((m, i) => (
-            <div key={i} className="message">
-              <div><strong>{m.title}:</strong> {m.body}</div>
+            <div key={i} className={`message${m.streaming ? " streaming" : ""}`}>
+              <div className="message-head">
+                <strong>{m.title}:</strong>
+                {m.streaming ? <span>生成中</span> : null}
+                {!m.streaming && Array.isArray(m.sources) && m.sources.length ? <span>{`命中 ${m.sources.length} 条`}</span> : null}
+              </div>
+              {m.status && m.streaming ? <div className="message-status">{m.status}</div> : null}
+              <div>{renderChatMessageBody(m)}</div>
             </div>
           ))}
           {pendingInteractionPanel && (
             <div className="pending-interaction-panel">
-              <strong>{normalizePayload(pendingInteraction).title || "请选择"}</strong>
+              <strong>{normalizeChatPayload(pendingInteraction).title || "请选择"}</strong>
               {pendingInteractionPanel}
             </div>
           )}
           <div className="input-area">
-            <input value={input} onChange={(e) => setInput(e.target.value)} onKeyDown={handleInputKeyDown} />
+            <textarea
+              className="chat-composer-input"
+              value={input}
+              onChange={(e) => setInput(e.target.value)}
+              onKeyDown={handleInputKeyDown}
+              rows={2}
+            />
             <button onClick={sendMessage}>发送</button>
           </div>
         </div>
